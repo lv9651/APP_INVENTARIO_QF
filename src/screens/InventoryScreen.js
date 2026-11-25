@@ -14,6 +14,10 @@ import {
 } from '../services/api';
 import { useFocusEffect } from '@react-navigation/native';
 
+// 🆕 Constantes de la casuística
+const ID_SUCURSAL_CENTRAL = '18';
+const ID_ALMACEN_LAB_CENTRAL = '100';
+
 export default function InventoryScreen({ navigation, route }) {
   const [items, setItems] = useState([]);
   const [showScanner, setShowScanner] = useState(false);
@@ -38,34 +42,46 @@ export default function InventoryScreen({ navigation, route }) {
   const [adminPanelExpanded, setAdminPanelExpanded] = useState(true);
   
   const user = route.params?.user;
- const inventarioActivoRaw = route.params?.inventarioActivo;
-// Si viene como array, tomamos el primer elemento
-const inventarioActivo = Array.isArray(inventarioActivoRaw) 
-  ? inventarioActivoRaw[0] 
-  : inventarioActivoRaw;
+  const inventarioActivoRaw = route.params?.inventarioActivo;
+  // Si viene como array, tomamos el primer elemento
+  const inventarioActivo = Array.isArray(inventarioActivoRaw) 
+    ? inventarioActivoRaw[0] 
+    : inventarioActivoRaw;
   
-
   console.log('🏬 inventarioActivo FINAL:', JSON.stringify(inventarioActivo, null, 2));
-console.log('🏬 idtipoalmacen:', inventarioActivo?.idtipoalmacen);
+  console.log('🏬 idtipoalmacen:', inventarioActivo?.idtipoalmacen);
+  console.log('👤 USER recibido:', JSON.stringify(user, null, 2));
+
   const sucursalInventario = inventarioActivo?.nombre_sucursal_inventario || '';
-  const idSucursalInventario = inventarioActivo?.idsucursal_inventario || '';
+
+  // 🆕 idSucursalInventario con respaldo en user (inventarioActivo puede venir undefined)
+  const idSucursalInventario =
+    inventarioActivo?.idsucursal_inventario ??
+    user?.idsucursal ??
+    user?.sucursalId ??
+    '';
+
+  console.log('🏬 idSucursalInventario usado:', idSucursalInventario);
+
   const crearNuevo = route.params?.crearNuevo || false;
   
   // Verificar si es ADMINISTRADOR por el ROLE
   const isAdmin = user?.role === 'ADMINISTRADOR';
-   const insets = useSafeAreaInsets();
+  const insets = useSafeAreaInsets();
   
   // ✅ Si es admin, vista por defecto "todos". Si no, "mis".
   const [viewMode, setViewMode] = useState(isAdmin ? 'todos' : 'mis');
 
-  // Helper para saber si un almacén está habilitado
-const estaHabilitado = (alm) => {
-  if (!alm) return false;
+  // 🆕 CASUÍSTICA: sucursal 18 (Central) → solo LAB CENTRAL (ID 100)
+  const esSucursalCentral = String(idSucursalInventario) === ID_SUCURSAL_CENTRAL;
 
-  // Tolerante a mayúsculas/minúsculas
-  const valor = alm.Habilitado ?? alm.habilitado;
-  return valor === 1 || valor === true || valor === '1' || valor === 'true';
-};
+  // Helper para saber si un almacén está habilitado
+  const estaHabilitado = (alm) => {
+    if (!alm) return false;
+    // Tolerante a mayúsculas/minúsculas
+    const valor = alm.Habilitado ?? alm.habilitado;
+    return valor === 1 || valor === true || valor === '1' || valor === 'true';
+  };
 
   // ============================================
   // CARGAR ESTADO DEL INVENTARIO
@@ -100,14 +116,52 @@ const estaHabilitado = (alm) => {
       try {
         const data = await listarAlmacenes();
         const lista = data || [];
-        setAlmacenes(lista);
 
-        // Seleccionar por defecto el primero que esté habilitado
-        const primerHabilitado = lista.find(a => estaHabilitado(a));
-        if (primerHabilitado) {
-          setAlmacenSeleccionado(primerHabilitado);
-        } else if (lista.length > 0) {
-          setAlmacenSeleccionado(lista[0]);
+        console.log('🏬 Almacenes obtenidos:', lista);
+        console.log('🏬 idSucursalInventario usado:', idSucursalInventario);
+        console.log('🏬 IDs recibidos:', lista.map(a => a.idAlmacen));
+
+        if (String(idSucursalInventario) === ID_SUCURSAL_CENTRAL) {
+          // 🆕 CASUÍSTICA: sucursal 18 → SOLO LAB CENTRAL (ID 100), ya seleccionado y bloqueado
+          const labCentral = lista.find(a => String(a.idAlmacen) === ID_ALMACEN_LAB_CENTRAL);
+
+          if (labCentral) {
+            console.log('✅ LAB CENTRAL encontrado:', labCentral);
+            setAlmacenes([labCentral]);          // solo ese almacén
+            setAlmacenSeleccionado(labCentral);  // ya queda seleccionado por defecto
+          } else {
+            console.warn(
+              '⚠️ No se encontró LAB CENTRAL (ID 100). IDs recibidos:',
+              lista.map(a => a.idAlmacen)
+            );
+            // Fallback: no dejar seleccionado nada y avisar (no mostrar otros almacenes)
+            setAlmacenes([]);
+            setAlmacenSeleccionado(null);
+            Alert.alert(
+              '⚠️ Almacén LAB CENTRAL no disponible',
+              'La sucursal Central requiere el almacén LAB CENTRAL (ID 100), ' +
+              'pero el servidor no lo devolvió.\n\n' +
+              'Almacenes recibidos: ' +
+              (lista.length > 0
+                ? lista.map(a => `${a.idAlmacen} - ${a.descripcion}`).join(', ')
+                : '(ninguno)')
+            );
+          }
+        } else {
+          // 🆕 Otras sucursales: LAB CENTRAL NO debe aparecer
+          const listaSinLabCentral = lista.filter(
+            a => String(a.idAlmacen) !== ID_ALMACEN_LAB_CENTRAL
+          );
+          setAlmacenes(listaSinLabCentral);
+
+          const primerHabilitado = listaSinLabCentral.find(a => estaHabilitado(a));
+          if (primerHabilitado) {
+            setAlmacenSeleccionado(primerHabilitado);
+          } else if (listaSinLabCentral.length > 0) {
+            setAlmacenSeleccionado(listaSinLabCentral[0]);
+          } else {
+            setAlmacenSeleccionado(null);
+          }
         }
       } catch (e) {
         console.error('Error cargando almacenes:', e);
@@ -116,7 +170,7 @@ const estaHabilitado = (alm) => {
       }
     };
     cargarAlmacenes();
-  }, [isAdmin]);
+  }, [isAdmin, idSucursalInventario]);
 
   useFocusEffect(
     React.useCallback(() => {
@@ -134,7 +188,6 @@ const estaHabilitado = (alm) => {
     try {
       let productos;
       const esAdmin = user?.role === 'ADMINISTRADOR';
-      
 
       const idaperturainventario = inventarioActivo?.idaperturainventario || inventarioActivo?.id || null;
       
@@ -288,6 +341,24 @@ const estaHabilitado = (alm) => {
       return;
     }
 
+    // 🆕 Validación: sucursal 18 → SOLO LAB CENTRAL (ID 100)
+    if (String(idSucursalInventario) === ID_SUCURSAL_CENTRAL && String(almacenSeleccionado.idAlmacen) !== ID_ALMACEN_LAB_CENTRAL) {
+      Alert.alert(
+        '❌ Error',
+        'La sucursal Central solo permite el almacén LAB CENTRAL (ID 100).'
+      );
+      return;
+    }
+
+    // 🆕 Validación: otras sucursales NO pueden usar LAB CENTRAL
+    if (String(idSucursalInventario) !== ID_SUCURSAL_CENTRAL && String(almacenSeleccionado.idAlmacen) === ID_ALMACEN_LAB_CENTRAL) {
+      Alert.alert(
+        '❌ Error',
+        'El almacén LAB CENTRAL solo está disponible para la sucursal Central.'
+      );
+      return;
+    }
+
     // Validar que el almacén no esté bloqueado
     if (!estaHabilitado(almacenSeleccionado)) {
       Alert.alert('🔒 Almacén bloqueado', 'El almacén seleccionado está temporalmente deshabilitado. Elija otro.');
@@ -314,27 +385,27 @@ const estaHabilitado = (alm) => {
                 almacenSeleccionado.idAlmacen
               );
               console.log('🏬 Almacén enviado:', almacenSeleccionado);
-            if (result.success) {
-  setInventarioEstado('INICIADO');
-  setFechaInicioInventario(new Date().toLocaleString());
-  
-  // 👇 CREAR EL NUEVO inventarioActivo
-  const nuevoInventario = {
-    idaperturainventario: result.idaperturainventario || result.id || null,
-    estado: 'INICIADO',
-    tipo: tipoInventario,
-    idtipoalmacen: almacenSeleccionado.idAlmacen,
-    idsucursal_inventario: String(user?.sucursalId || ''),
-    nombre_sucursal_inventario: user?.sucursalNombre || '',
-    fecha_inicio: new Date().toISOString(),
-  };
-  
-  console.log('🏬 Nuevo inventarioActivo:', nuevoInventario);
-  navigation.setParams({ inventarioActivo: nuevoInventario });
-  
-  Alert.alert('✅ Éxito', result.mensaje || `Inventario ${tipoInventario === 'TOTAL' ? 'TOTAL' : 'PARCIAL'} iniciado correctamente`);
-  loadProducts();
-}else {
+              if (result.success) {
+                setInventarioEstado('INICIADO');
+                setFechaInicioInventario(new Date().toLocaleString());
+                
+                // 👇 CREAR EL NUEVO inventarioActivo
+                const nuevoInventario = {
+                  idaperturainventario: result.idaperturainventario || result.id || null,
+                  estado: 'INICIADO',
+                  tipo: tipoInventario,
+                  idtipoalmacen: almacenSeleccionado.idAlmacen,
+                  idsucursal_inventario: String(user?.sucursalId || user?.idsucursal || ''),
+                  nombre_sucursal_inventario: user?.sucursalNombre || '',
+                  fecha_inicio: new Date().toISOString(),
+                };
+                
+                console.log('🏬 Nuevo inventarioActivo:', nuevoInventario);
+                navigation.setParams({ inventarioActivo: nuevoInventario });
+                
+                Alert.alert('✅ Éxito', result.mensaje || `Inventario ${tipoInventario === 'TOTAL' ? 'TOTAL' : 'PARCIAL'} iniciado correctamente`);
+                loadProducts();
+              } else {
                 Alert.alert('Error', result.message || 'No se pudo iniciar el inventario');
               }
             } catch (error) {
@@ -351,7 +422,6 @@ const estaHabilitado = (alm) => {
 
   const handleFinalizarInventario = () => {
     const totalUnits = items.reduce((sum, i) => sum + (i.cantidad_nueva || 0), 0);
-    
 
     const idaperturainventario = inventarioActivo?.idaperturainventario || inventarioActivo?.id || null;
     
@@ -581,20 +651,20 @@ const estaHabilitado = (alm) => {
     );
   }
 
- if (showScanner) {
-  console.log('🏬 [Inventory] Pasando a Scanner - inventarioActivo:', JSON.stringify(inventarioActivo, null, 2));
-  console.log('🏬 [Inventory] idtipoalmacen a pasar:', inventarioActivo?.idtipoalmacen);
-  return (
-    <ScannerScreen 
-      onScan={addItem} 
-      onClose={() => setShowScanner(false)} 
-      navigation={navigation} 
-      user={user} 
-      idaperturainventario={inventarioActivo?.idaperturainventario || null} 
-      inventarioActivo={inventarioActivo}
-    />
-  );
-}
+  if (showScanner) {
+    console.log('🏬 [Inventory] Pasando a Scanner - inventarioActivo:', JSON.stringify(inventarioActivo, null, 2));
+    console.log('🏬 [Inventory] idtipoalmacen a pasar:', inventarioActivo?.idtipoalmacen);
+    return (
+      <ScannerScreen 
+        onScan={addItem} 
+        onClose={() => setShowScanner(false)} 
+        navigation={navigation} 
+        user={user} 
+        idaperturainventario={inventarioActivo?.idaperturainventario || null} 
+        inventarioActivo={inventarioActivo}
+      />
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -715,10 +785,15 @@ const estaHabilitado = (alm) => {
                       <TouchableOpacity
                         style={[
                           styles.almacenSelector,
-                          inventarioEstado === 'INICIADO' && styles.tipoButtonDisabled,
+                          (inventarioEstado === 'INICIADO' || esSucursalCentral) && styles.tipoButtonDisabled,
                         ]}
                         onPress={() => setModalAlmacenVisible(true)}
-                        disabled={inventarioEstado === 'INICIADO' || cargandoAlmacenes || almacenes.length === 0}
+                        disabled={
+                          inventarioEstado === 'INICIADO' ||
+                          cargandoAlmacenes ||
+                          almacenes.length === 0 ||
+                          esSucursalCentral // 🆕 sucursal 18 → bloqueado
+                        }
                       >
                         <Text style={styles.almacenSelectorText} numberOfLines={1}>
                           {cargandoAlmacenes
@@ -729,7 +804,9 @@ const estaHabilitado = (alm) => {
                                 ? 'No hay almacenes'
                                 : 'Seleccionar almacén'}
                         </Text>
-                        <Text style={styles.almacenSelectorIcon}>▼</Text>
+                        {!esSucursalCentral && (
+                          <Text style={styles.almacenSelectorIcon}>▼</Text>
+                        )}
                       </TouchableOpacity>
                     </View>
                     
@@ -878,11 +955,11 @@ const estaHabilitado = (alm) => {
                     onPress={() => {
                       navigation.navigate('EditProduct', { 
                         barcode: item.codigobarra,
-                          ubicacion: item.ubicaciones?.[0] || '-',
+                        ubicacion: item.ubicaciones?.[0] || '-',
                         isNew: false,
                         user: user,
                         idaperturainventario: item.idaperturainventario,
-                          idtipoalmacen: inventarioActivo?.idtipoalmacen || null
+                        idtipoalmacen: inventarioActivo?.idtipoalmacen || null
                       });
                     }}
                   >
@@ -908,7 +985,7 @@ const estaHabilitado = (alm) => {
         }
       />
       
-    <View style={[styles.buttonRow, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+      <View style={[styles.buttonRow, { paddingBottom: Math.max(insets.bottom, 10) }]}>
         <TouchableOpacity style={[styles.button, styles.scanButton]} onPress={() => setShowScanner(true)}>
           <Text style={styles.buttonText}>📷 Escanear</Text>
         </TouchableOpacity>
@@ -917,8 +994,6 @@ const estaHabilitado = (alm) => {
           <Text style={styles.buttonText}>📎 Exportar Excel</Text>
         </TouchableOpacity>
       </View>
-      
-
 
       {/* MODAL PARA SELECCIONAR ALMACÉN */}
       <Modal

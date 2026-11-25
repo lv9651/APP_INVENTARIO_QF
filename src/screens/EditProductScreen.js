@@ -1,19 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { 
   View, Text, TextInput, TouchableOpacity, 
   StyleSheet, Alert, ScrollView, ActivityIndicator, BackHandler 
 } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 import { 
   getTomaInventario, 
   insertTomaInventario,
   getTomaInventarioByBarcodeAndUbicacion,
   obtenerLotesGeneral,
-  eliminarTomaInventario
+  eliminarTomaInventario,
+  getInventarioEstado
 } from '../services/api';
 
-/**
- * Normaliza una fecha a formato YYYY-MM-DD para agrupación consistente.
- */
 const normalizarFecha = (fecha) => {
   if (!fecha) return 'SIN_FECHA';
   try {
@@ -44,25 +43,24 @@ const obtenerTimestamp = (fecha) => {
   }
 };
 
-/**
- * Agrupa los lotes del CATÁLOGO (obtenerLotesGeneral).
- * Solo se usa en modo Scanner / Nuevo.
- */
 const agruparLotesGeneral = (rawList, defaultSucursalId = 66, defaultSucursalNombre = 'Q. F. DROGUERIA') => {
   if (!Array.isArray(rawList) || rawList.length === 0) return [];
 
   const gruposMap = new Map();
 
   rawList.forEach((item, idx) => {
+    const idProducto = String(item.idproducto || item.idProducto || '0').trim();
     const numLote = String(item.numeroLote || item.numLote || 'S/L').trim();
     const fValidezRaw = item.fechavalidez || item.fechaValidez || null;
     const fValidezNorm = normalizarFecha(fValidezRaw);
-    const idAlmSuc = item.idalmacensucursal !== null && item.idalmacensucursal !== undefined
-      ? String(item.idalmacensucursal).trim()
-      : '0';
+    
+    const fRecepcionRaw = item.fecharecepcion || item.fechaRecepcion || null;
+    const fRecepcionNorm = normalizarFecha(fRecepcionRaw);
 
-    const groupKey = `${numLote.toUpperCase()}__${fValidezNorm}__${idAlmSuc}`;
+    const idsucursal = String(item.idsucursal || defaultSucursalId).trim();
 
+    const groupKey = `${idProducto}__${numLote.toUpperCase()}__${fRecepcionNorm}__${idsucursal}`;
+    
     const cantExistNum = parseFloat(item.cantidadExistencial ?? item.cantExistencial ?? 0) || 0;
 
     const subLoteObj = {
@@ -70,11 +68,11 @@ const agruparLotesGeneral = (rawList, defaultSucursalId = 66, defaultSucursalNom
       idproductolote: item.idproductolote,
       idalmacensucursal: item.idalmacensucursal,
       numeroLote: numLote,
-      fechaRecepcion: item.fecharecepcion || item.fechaRecepcion || null,
+      fechaRecepcion: fRecepcionRaw, 
       fechaValidez: fValidezRaw,
       fechaFabricacion: item.fechafabricacion || item.fechaFabricacion || null,
       cantidadExistencial: cantExistNum,
-      idsucursal: item.idsucursal || defaultSucursalId,
+      idsucursal: idsucursal,
       nombresucursal: item.nombresucursal || defaultSucursalNombre
     };
 
@@ -82,16 +80,17 @@ const agruparLotesGeneral = (rawList, defaultSucursalId = 66, defaultSucursalNom
       gruposMap.set(groupKey, {
         key: groupKey,
         groupKey: groupKey,
+        idproducto: idProducto,
         numeroLote: numLote,
         fechaValidez: fValidezRaw,
-             fechaRecepcion: item.fecharecepcion || item.fechaRecepcion || null,        // 👈 AGREGAR
-        fechaFabricacion: item.fechafabricacion || item.fechaFabricacion || null, 
+        fechaRecepcion: fRecepcionRaw, 
+        fechaFabricacion: item.fechafabricacion || item.fechaFabricacion || null,
         idalmacensucursal: item.idalmacensucursal,
-        idsucursal: item.idsucursal || defaultSucursalId,
+        idsucursal: idsucursal,
         nombresucursal: item.nombresucursal || defaultSucursalNombre,
         cantidadExistencial: cantExistNum,
         subLotes: [subLoteObj],
-        cantInput: '',
+        cantInput: '', 
         ubicacionInput: '',
         isModified: false,
         esDelScanner: false
@@ -104,6 +103,7 @@ const agruparLotesGeneral = (rawList, defaultSucursalId = 66, defaultSucursalNom
   });
 
   const grupos = Array.from(gruposMap.values());
+  
   grupos.forEach(grupo => {
     grupo.subLotes.sort((a, b) => {
       const tA = obtenerTimestamp(a.fechaRecepcion);
@@ -116,7 +116,9 @@ const agruparLotesGeneral = (rawList, defaultSucursalId = 66, defaultSucursalNom
   return grupos;
 };
 
-export default function EditProductScreen({ route, navigation }) {
+export default function EditProductScreen({ route, navigation: navigationProp }) {
+  const navigation = useNavigation() || navigationProp;
+
   const params = route?.params || {};
   const { 
     barcode, 
@@ -126,11 +128,16 @@ export default function EditProductScreen({ route, navigation }) {
     esObligatorio, 
     fromScanner, 
     productoData,
-    idaperturainventario ,
-      idtipoalmacen,          // 👈 AGREGAR
-  inventarioActivo 
+    idaperturainventario,
+    idtipoalmacen,
+    inventarioActivo 
   } = params;
+
+  const [tabActivo, setTabActivo] = useState('ORVIT');
   
+  // 🆕 Guardamos los datos exactos del lote escaneado
+  const [loteEscaneadoInfo, setLoteEscaneadoInfo] = useState(null);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [product, setProduct] = useState({
@@ -153,7 +160,17 @@ export default function EditProductScreen({ route, navigation }) {
   const [filtroCantidad, setFiltroCantidad] = useState('CON_CANTIDAD');
   const [modoEditarReal, setModoEditarReal] = useState(false);
 
-  // Bloquear botón atrás solo si es obligatorio Y hay lotes
+  const [lotesOrvit, setLotesOrvit] = useState([]);
+  const [lotesQfAlmacen, setLotesQfAlmacen] = useState([]);
+  const [loadingTabOrvit, setLoadingTabOrvit] = useState(false);
+  const [loadingTabQf, setLoadingTabQf] = useState(false);
+
+  // 🆕 Refs para scroll automático al lote escaneado
+  const scrollViewRef = useRef(null);
+  const tableCardRef = useRef(null);
+  const loteRowRefs = useRef({});
+  const scrolledToLoteRef = useRef(false);
+
   useEffect(() => {
     if (esObligatorio && lotes.length > 0) {
       const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -161,11 +178,7 @@ export default function EditProductScreen({ route, navigation }) {
         return true;
       });
 
-      navigation.setOptions({
-        headerLeft: () => null,
-        gestureEnabled: false,
-      });
-
+      navigation.setOptions({ headerLeft: () => null, gestureEnabled: false });
       return () => backHandler.remove();
     } else {
       navigation?.setOptions?.({ headerLeft: undefined, gestureEnabled: true });
@@ -176,24 +189,62 @@ export default function EditProductScreen({ route, navigation }) {
     loadInitialData();
   }, []);
 
+  useEffect(() => {
+    if (fromScanner && !modoEditarReal) {
+      if (tabActivo === 'ORVIT') {
+        cargarLotesTab(67, 'ALMACEN ORVIT', setLotesOrvit, setLoadingTabOrvit);
+      } else {
+        cargarLotesTab(22, 'QF ALMACEN', setLotesQfAlmacen, setLoadingTabQf);
+      }
+    }
+  }, [tabActivo, fromScanner, modoEditarReal]);
+
+  // 🆕 CAMBIO 1: Auto-selección del filtro según el lote escaneado, DESPUÉS de cargar los lotes
+  useEffect(() => {
+    if (!fromScanner || modoEditarReal || !loteEscaneadoInfo) return;
+
+    const lotesDelTab = tabActivo === 'ORVIT' ? lotesOrvit : lotesQfAlmacen;
+    if (!lotesDelTab || lotesDelTab.length === 0) return;
+
+    const loteScan = lotesDelTab.find(l => 
+      String(l.numeroLote).trim().toUpperCase() === String(loteEscaneadoInfo.numLote).trim().toUpperCase() &&
+      normalizarFecha(l.fechaRecepcion) === normalizarFecha(loteEscaneadoInfo.fechaRecepcion)
+    );
+
+    if (loteScan) {
+      const cant = parseFloat(loteScan.cantidadExistencial) || 0;
+      setFiltroCantidad(cant > 0 ? 'CON_CANTIDAD' : 'SIN_CANTIDAD');
+    } else {
+      setFiltroCantidad('TODOS');
+    }
+  }, [lotesOrvit, lotesQfAlmacen, tabActivo, fromScanner, modoEditarReal, loteEscaneadoInfo]);
+
+  const cargarLotesTab = async (idsucursal, nombreSucursal, setLotesFn, setLoadingFn) => {
+    setLoadingFn(true);
+    try {
+      const res = await obtenerLotesGeneral(barcode, idsucursal, idtipoalmacen || inventarioActivo?.idtipoalmacen);
+      if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
+        const agrupados = agruparLotesGeneral(res.data, idsucursal, nombreSucursal);
+        setLotesFn(agrupados);
+      } else {
+        setLotesFn([]);
+      }
+    } catch (e) {
+      console.error(`Error cargando lotes de ${nombreSucursal}:`, e);
+      setLotesFn([]);
+    } finally {
+      setLoadingFn(false);
+    }
+  };
+
   const formatDate = (dateString) => {
     if (!dateString) return '';
     const date = new Date(dateString);
     return date.toISOString().split('T')[0];
   };
 
-  // ==========================================
-  // CARGAR LOTES
-  // - Modo EDITAR: usa almacen.TomaInventario
-  // - Modo SCANNER/NUEVO: usa catálogo del almacén (SOLO lo que devuelve el API)
-  // ==========================================
   const loadLotes = async (codigoBarra, loteScanner = null, isEditMode = false) => {
     const idsucursal = user?.sucursalId;
-
-    console.log('🔍 [LOTES] === INICIO ===');
-    console.log('   codigoBarra:', codigoBarra);
-    console.log('   isEditMode:', isEditMode);
-    console.log('   user.id:', user?.id);
 
     if (!codigoBarra) {
       setLotes([]);
@@ -202,31 +253,31 @@ export default function EditProductScreen({ route, navigation }) {
 
     setLoadingLotes(true);
 
-    // ==========================================
-    // MODO EDITAR: leer almacen.TomaInventario
-    // ==========================================
     if (isEditMode) {
       try {
-        console.log('✏️ [LOTES] Modo EDITAR - trayendo de TomaInventario');
-
         const todosLosRegistros = await getTomaInventario(user?.id);
-        console.log('📦 [LOTES] Total registros usuario:', todosLosRegistros?.length || 0);
-
         const registrosProducto = (todosLosRegistros || []).filter(r => {
           const codReg = String(r.codigoBarra || r.codigobarra || '').trim();
           const codBuscar = String(codigoBarra || '').trim();
           return codReg === codBuscar;
         });
 
-        console.log('📦 [LOTES] Registros del producto:', registrosProducto.length);
+        const orvit = [];
+        const qfAlmacen = [];
 
-        const grupos = registrosProducto.map((reg, idx) => {
+        registrosProducto.forEach((reg, idx) => {
           const cantNueva = parseFloat(reg.cant_Nueva) || 0;
           const ubic = reg.ubicacion || '';
           const numLote = String(reg.numLote || 'S/L').trim();
           const idToma = reg.idTomaInventario || reg.IdTomaInventario || reg.idtomainventario || null;
+          
+          const idSucursalReg = String(reg.idsucursal || '').trim();
+          const nombreSucursalReg = String(reg.nombresucursal || '').toUpperCase().trim();
 
-          return {
+          const esOrvit = idSucursalReg === '67' || nombreSucursalReg.includes('ORVIT');
+          const esQfAlmacen = idSucursalReg === '22' || nombreSucursalReg.includes('ALMACEN');
+
+          const loteObj = {
             key: `reg-${idToma || idx}`,
             groupKey: `reg-${idToma || idx}`,
             idTomaInventario: idToma,
@@ -235,8 +286,8 @@ export default function EditProductScreen({ route, navigation }) {
             fechaFabricacion: reg.fechaFabricacion || null,
             fechaRecepcion: reg.fechaRecepcion || null,
             cantidadExistencial: parseFloat(reg.cantExistencial) || 0,
-            idsucursal: reg.idsucursal || idsucursal,
-            nombresucursal: reg.nombresucursal || user?.sucursalNombre || '',
+            idsucursal: idSucursalReg,
+            nombresucursal: reg.nombresucursal || '',
             cantInput: cantNueva > 0 ? String(cantNueva) : '',
             ubicacionInput: ubic && ubic !== '-' ? ubic : '',
             isModified: false,
@@ -248,28 +299,36 @@ export default function EditProductScreen({ route, navigation }) {
               fechaRecepcion: reg.fechaRecepcion || null,
               fechaValidez: reg.fechaValidez || null,
               fechaFabricacion: reg.fechaFabricacion || null,
-              idsucursal: reg.idsucursal || idsucursal,
-              nombresucursal: reg.nombresucursal || user?.sucursalNombre || ''
+              idsucursal: idSucursalReg,
+              nombresucursal: reg.nombresucursal || ''
             }]
           };
+
+          if (esOrvit) {
+            orvit.push(loteObj);
+          } else if (esQfAlmacen) {
+            qfAlmacen.push(loteObj);
+          } else {
+            if (idsucursal === 67) orvit.push(loteObj);
+            else qfAlmacen.push(loteObj);
+          }
         });
 
-        console.log(`✅ [LOTES] ${grupos.length} registros para editar`);
-        setLotes(grupos);
+        setLotesOrvit(orvit);
+        setLotesQfAlmacen(qfAlmacen);
+        setLotes([...orvit, ...qfAlmacen]); 
 
       } catch (error) {
         console.error('❌ [LOTES] Error en modo editar:', error);
         setLotes([]);
+        setLotesOrvit([]);
+        setLotesQfAlmacen([]);
       } finally {
         setLoadingLotes(false);
       }
       return;
     }
 
-    // ==========================================
-    // MODO SCANNER / NUEVO: catálogo del almacén
-    // SOLO lo que devuelve el API. NO se agrega nada extra.
-    // ==========================================
     if (!idsucursal) {
       setLotes([]);
       setLoadingLotes(false);
@@ -277,26 +336,15 @@ export default function EditProductScreen({ route, navigation }) {
     }
 
     try {
-      const idtipoalmacen = route?.params?.inventarioActivo?.idtipoalmacen 
-        || route?.params?.idtipoalmacen 
-        || null;
-
-      console.log('🏬 idtipoalmacen enviado a lotes:', idtipoalmacen);
-
-      const res = await obtenerLotesGeneral(codigoBarra, idsucursal, idtipoalmacen);
+      const idtipoalmacenLocal = route?.params?.inventarioActivo?.idtipoalmacen || route?.params?.idtipoalmacen || null;
+      const res = await obtenerLotesGeneral(codigoBarra, idsucursal, idtipoalmacenLocal);
 
       let agrupados = [];
-
       if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
         agrupados = agruparLotesGeneral(res.data, idsucursal, user?.sucursalNombre);
-      } else {
-        console.log('⚠️ [LOTES] El API no devolvió lotes para este producto/almacén');
-        agrupados = [];
       }
 
       setLotes(agrupados);
-      console.log(`✅ [LOTES] ${agrupados.length} grupos en pantalla`);
-
     } catch (error) {
       console.error('❌ [LOTES] Error:', error);
       setLotes([]);
@@ -308,20 +356,27 @@ export default function EditProductScreen({ route, navigation }) {
   const loadInitialData = async () => {
     setLoading(true);
     try {
-      console.log('🔍 [EDIT] === INICIANDO loadInitialData ===');
-      console.log('   barcode:', barcode);
-      console.log('   ubicacion:', ubicacion);
-      console.log('   isNew:', isNew);
-      console.log('   fromScanner:', fromScanner);
-      console.log('   user.id:', user?.id);
-
-      // ==========================================
-      // CASO 1: Viene del escáner
-      // ==========================================
       if (fromScanner && productoData) {
-        console.log('📱 Viene del escáner');
-
         const codigoBarraFinal = barcode || productoData.codigobarra || '';
+
+        // 🆕 1. Guardamos la info del lote escaneado para pintarlo en la tabla
+        setLoteEscaneadoInfo({
+          numLote: String(productoData.numLote || 'S/L').trim(),
+          fechaRecepcion: normalizarFecha(productoData.fechaRecepcion)
+        });
+
+        // 🆕 2. Auto-selección del tab según la etiqueta escaneada
+        const idSucursalDestinoScan = Number(productoData.idsucursal_destino || 0);
+        if (idSucursalDestinoScan === 22) {
+          setTabActivo('QF_ALMACEN');
+        } else if (idSucursalDestinoScan === 67) {
+          setTabActivo('ORVIT');
+        } else {
+          if (user?.sucursalId === 22) setTabActivo('QF_ALMACEN');
+          else setTabActivo('ORVIT');
+        }
+
+        // ⚠️ CAMBIO 3: El setFiltroCantidad se eliminó de aquí (lo maneja el useEffect del CAMBIO 1)
 
         setProduct({
           idProducto: productoData.idProducto?.toString() || '',
@@ -338,43 +393,31 @@ export default function EditProductScreen({ route, navigation }) {
           cant_Nueva: ''
         });
 
-        console.log('🔍 [EDIT] Verificando si el producto ya tiene registros...');
         let yaExiste = false;
         try {
           const todosLosRegistros = await getTomaInventario(user?.id);
-          console.log('📦 [EDIT] Total registros usuario:', todosLosRegistros?.length || 0);
-
           const registrosProducto = (todosLosRegistros || []).filter(r => {
             const codReg = String(r.codigoBarra || r.codigobarra || '').trim();
             const codBuscar = String(codigoBarraFinal).trim();
             return codReg === codBuscar;
           });
-
-          console.log('📦 [EDIT] Registros del producto escaneado:', registrosProducto.length);
           yaExiste = registrosProducto.length > 0;
         } catch (err) {
           console.error('❌ [EDIT] Error verificando registros:', err);
         }
 
         if (yaExiste) {
-          console.log('✏️ [EDIT] Producto YA inventariado → modo EDITAR');
           setModoEditarReal(true);
           await loadLotes(codigoBarraFinal, null, true);
         } else {
-          console.log('📷 [EDIT] Producto NUEVO → modo SCANNER');
           setModoEditarReal(false);
-          await loadLotes(codigoBarraFinal, null, false);
         }
 
         setLoading(false);
         return;
       }
       
-      // ==========================================
-      // CASO 2: Nuevo sin scanner (solo código)
-      // ==========================================
       if (isNew && !fromScanner) {
-        console.log('📝 Producto nuevo - Solo código');
         setProduct({
           idProducto: '',
           descripcion: '',
@@ -401,12 +444,7 @@ export default function EditProductScreen({ route, navigation }) {
         return;
       }
       
-      // ==========================================
-      // CASO 3: Editar producto existente (desde lista)
-      // ==========================================
-      console.log('✏️ === MODO EDITAR ===');
       const existingTake = await getTomaInventarioByBarcodeAndUbicacion(barcode, ubicacion);
-      console.log('✏️ [EDIT] existingTake:', JSON.stringify(existingTake, null, 2));
 
       if (existingTake && existingTake.codigobarra) {
         setProduct({
@@ -427,9 +465,12 @@ export default function EditProductScreen({ route, navigation }) {
         setModoEditarReal(true);
         await loadLotes(existingTake.codigobarra || barcode, null, true);
       } else {
-        console.log('❌ [EDIT] existingTake vacío o sin codigobarra');
         Alert.alert('Error', 'No se encontró el producto');
-        navigation.goBack();
+        if (navigation?.canGoBack?.()) {
+          navigation.goBack();
+        } else {
+          navigation?.navigate('Inventory', { user, inventarioActivo: invActivoParaVolver });
+        }
       }
       
     } catch (error) {
@@ -441,38 +482,64 @@ export default function EditProductScreen({ route, navigation }) {
   };
 
   const handleCantidadChange = (text, keyOrGroupKey) => {
-    setLotes(prev =>
-      prev.map(lote =>
-        (lote.key === keyOrGroupKey || lote.groupKey === keyOrGroupKey)
-          ? { ...lote, cantInput: text, isModified: true }
-          : lote
-      )
-    );
+    if (tabActivo === 'ORVIT' && !modoEditarReal) {
+      setLotesOrvit(prev => prev.map(l => l.key === keyOrGroupKey ? { ...l, cantInput: text, isModified: true } : l));
+    } else if (tabActivo === 'QF_ALMACEN' && !modoEditarReal) {
+      setLotesQfAlmacen(prev => prev.map(l => l.key === keyOrGroupKey ? { ...l, cantInput: text, isModified: true } : l));
+    } else {
+      setLotes(prev =>
+        prev.map(lote =>
+          (lote.key === keyOrGroupKey || lote.groupKey === keyOrGroupKey)
+            ? { ...lote, cantInput: text, isModified: true }
+            : lote
+        )
+      );
+    }
   };
 
   const handleUbicacionChange = (text, keyOrGroupKey) => {
-    setLotes(prev =>
-      prev.map(lote =>
-        (lote.key === keyOrGroupKey || lote.groupKey === keyOrGroupKey)
-          ? { ...lote, ubicacionInput: text, isModified: true }
-          : lote
-      )
-    );
+    if (tabActivo === 'ORVIT' && !modoEditarReal) {
+      setLotesOrvit(prev => prev.map(l => l.key === keyOrGroupKey ? { ...l, ubicacionInput: text, isModified: true } : l));
+    } else if (tabActivo === 'QF_ALMACEN' && !modoEditarReal) {
+      setLotesQfAlmacen(prev => prev.map(l => l.key === keyOrGroupKey ? { ...l, ubicacionInput: text, isModified: true } : l));
+    } else {
+      setLotes(prev =>
+        prev.map(lote =>
+          (lote.key === keyOrGroupKey || lote.groupKey === keyOrGroupKey)
+            ? { ...lote, ubicacionInput: text, isModified: true }
+            : lote
+        )
+      );
+    }
   };
-const invActivoParaVolver =
-  inventarioActivo ||
-  (idaperturainventario
-    ? {
-        idaperturainventario,
-        idtipoalmacen: idtipoalmacen ?? null,
-        estado: 'INICIADO',
-        tipo: route.params?.tipoInventario || 'PARCIAL',
-        idsucursal_inventario: String(user?.sucursalId || ''),
-        nombre_sucursal_inventario: user?.sucursalNombre || '',
-      }
-    : undefined);
+
+  // 🆕 Opción C: cambiar tab + resetear filtro a CON_CANTIDAD
+  const handleTabChange = (nuevoTab) => {
+    if (nuevoTab === tabActivo) return;
+    setTabActivo(nuevoTab);
+    setFiltroCantidad('CON_CANTIDAD');
+    scrolledToLoteRef.current = false; // 🆕 permitir volver a hacer scroll en el nuevo tab
+  };
+
+  const invActivoParaVolver =
+    inventarioActivo ||
+    (idaperturainventario
+      ? {
+          idaperturainventario,
+          idtipoalmacen: idtipoalmacen ?? null,
+          estado: 'INICIADO',
+          tipo: route.params?.tipoInventario || 'PARCIAL',
+          idsucursal_inventario: String(user?.sucursalId || ''),
+          nombre_sucursal_inventario: user?.sucursalNombre || '',
+        }
+      : undefined);
+
   const handleSave = async () => {
-    if (!lotes || lotes.length === 0) {
+    const lotesAGuardar = (fromScanner && !modoEditarReal) 
+      ? (tabActivo === 'ORVIT' ? lotesOrvit : lotesQfAlmacen) 
+      : (tabActivo === 'ORVIT' ? lotesOrvit : lotesQfAlmacen);
+
+    if (!lotesAGuardar || lotesAGuardar.length === 0) {
       Alert.alert('Atención', 'No hay lotes para registrar');
       return;
     }
@@ -481,10 +548,51 @@ const invActivoParaVolver =
     let exitoTotal = true;
     const errores = [];
 
+    let idAperturaParaEnviar = idaperturainventario;
+    const sucursalDelTab = tabActivo === 'ORVIT' ? 67 : 22;
+
+    if (sucursalDelTab !== Number(user?.sucursalId)) {
+      try {
+        const estadoRes = await getInventarioEstado();
+        const listaInventarios = Array.isArray(estadoRes?.data) 
+          ? estadoRes.data 
+          : (Array.isArray(estadoRes) ? estadoRes : [estadoRes]);
+        
+        const nombreSucursalBuscado = tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'Q. F. ALMACEN';
+
+        const inventarioCruzado = listaInventarios.find(inv => {
+          if (!inv) return false;
+          const estado = String(inv.estado || inv.Estado || '').toUpperCase();
+          if (estado !== 'INICIADO') return false;
+          
+          const nombreInv = String(inv.nombre_sucursal_inventario || '').toUpperCase().trim();
+          const nombreBuscado = nombreSucursalBuscado.toUpperCase().trim();
+          
+          return nombreInv === nombreBuscado || nombreInv.includes(nombreBuscado) || nombreBuscado.includes(nombreInv);
+        });
+
+        if (inventarioCruzado) {
+          idAperturaParaEnviar = inventarioCruzado.idaperturainventario 
+            || inventarioCruzado.id 
+            || inventarioCruzado.IdAperturaInventario;
+        } else {
+          Alert.alert(
+            '⛔ Inventario Cerrado', 
+            `No se encontró un inventario activo en ${tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'QF ALMACEN'}.\n\nVerifica que el inventario esté abierto e "INICIADO".`
+          );
+          setSaving(false);
+          return;
+        }
+      } catch (e) {
+        Alert.alert('Error', 'No se pudo verificar el inventario de la sucursal destino.');
+        setSaving(false);
+        return;
+      }
+    }
+
     try {
       if (modoEditarReal) {
-        console.log('🗑️ Eliminando registros previos...');
-        for (const lote of lotes) {
+        for (const lote of lotesAGuardar) {
           if (lote.idTomaInventario) {
             try {
               await eliminarTomaInventario(lote.idTomaInventario);
@@ -493,44 +601,8 @@ const invActivoParaVolver =
             }
           }
         }
-        console.log('✅ Registros previos eliminados');
 
-        for (const lote of lotes) {
-          const cantNueva = lote.cantInput !== '' && !isNaN(parseFloat(lote.cantInput))
-            ? parseFloat(lote.cantInput) : 0;
-          const ubicacionLote = lote.ubicacionInput && lote.ubicacionInput.trim() !== ''
-            ? lote.ubicacionInput.trim() : '-';
-
-          const payload = {
-            codigobarra: product.codigobarra,
-            descripcion: product.descripcion,
-            numLote: lote.numeroLote,
-            cantExistencial: lote.cantidadExistencial,
-            fechaFabricacion: lote.fechaFabricacion || product.fechaFabricacion || '',
-            fechaValidez: lote.fechaValidez || product.fechaValidez || '',
-           fechaRecepcion:   lote.fechaRecepcion   || sub.fechaRecepcion   || '',
-            idProducto: product.idProducto,
-            nombresucursal: lote.nombresucursal || product.nombresucursal,
-            idsucursal: lote.idsucursal || user?.sucursalId,
-             idsucursal_destino: route.params?.productoData?.idsucursal_destino 
-    || lote.idsucursal_destino 
-    || product.idsucursal_destino 
-    || user?.sucursalId, 
-            sucursal_destino: product.sucursal_destino,
-            ubicacion: ubicacionLote,
-            cant_Nueva: cantNueva
-          };
-
-          const res = await insertTomaInventario(payload, user, idaperturainventario);
-
-          const isSuccess = res?.Success === 1 || res?.success === true;
-          if (!isSuccess) {
-            exitoTotal = false;
-            errores.push(`Lote ${lote.numeroLote}: ${res?.Message || res?.message || 'Error'}`);
-          }
-        }
-      } else {
-        for (const lote of lotes) {
+        for (const lote of lotesAGuardar) {
           const cantNueva = lote.cantInput !== '' && !isNaN(parseFloat(lote.cantInput))
             ? parseFloat(lote.cantInput) : 0;
           const ubicacionLote = lote.ubicacionInput && lote.ubicacionInput.trim() !== ''
@@ -546,26 +618,62 @@ const invActivoParaVolver =
             fechaRecepcion: lote.fechaRecepcion || product.fechaRecepcion || '',
             idProducto: product.idProducto,
             nombresucursal: lote.nombresucursal || product.nombresucursal,
-            idsucursal: lote.idsucursal || user?.sucursalId,
-            idsucursal_destino: route.params?.productoData?.idsucursal_destino,
-            sucursal_destino: product.sucursal_destino,
+            idsucursal: sucursalDelTab,
+            idsucursal_destino: sucursalDelTab, 
+            sucursal_destino: tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'QF ALMACEN',
             ubicacion: ubicacionLote,
             cant_Nueva: cantNueva
           };
 
-          const res = await insertTomaInventario(payload, user, idaperturainventario);
+          const res = await insertTomaInventario(payload, user, idAperturaParaEnviar);
 
           const isSuccess = res?.Success === 1 || res?.success === true;
-          if (!isSuccess) {
+          const mensaje = res?.Message || res?.message || 'Error';
+          
+          if (!isSuccess && !mensaje.includes('Ya existe el código de barras')) {
             exitoTotal = false;
-            errores.push(`Lote ${lote.numeroLote}: ${res?.Message || res?.message || 'Error'}`);
+            errores.push(`Lote ${lote.numeroLote}: ${mensaje}`);
+          }
+        }
+      } else {
+        for (const lote of lotesAGuardar) {
+          const cantNueva = lote.cantInput !== '' && !isNaN(parseFloat(lote.cantInput))
+            ? parseFloat(lote.cantInput) : 0;
+          const ubicacionLote = lote.ubicacionInput && lote.ubicacionInput.trim() !== ''
+            ? lote.ubicacionInput.trim() : '-';
+
+          const payload = {
+            codigobarra: product.codigobarra,
+            descripcion: product.descripcion,
+            numLote: lote.numeroLote,
+            cantExistencial: lote.cantidadExistencial,
+            fechaFabricacion: lote.fechaFabricacion || product.fechaFabricacion || '',
+            fechaValidez: lote.fechaValidez || product.fechaValidez || '',
+            fechaRecepcion: lote.fechaRecepcion || product.fechaRecepcion || '',
+            idProducto: product.idProducto,
+            nombresucursal: lote.nombresucursal || product.nombresucursal,
+            idsucursal: sucursalDelTab,
+            idsucursal_destino: sucursalDelTab,
+            sucursal_destino: tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'QF ALMACEN',
+            ubicacion: ubicacionLote,
+            cant_Nueva: cantNueva
+          };
+
+          const res = await insertTomaInventario(payload, user, idAperturaParaEnviar);
+
+          const isSuccess = res?.Success === 1 || res?.success === true;
+          const mensaje = res?.Message || res?.message || 'Error';
+
+          if (!isSuccess && !mensaje.includes('Ya existe el código de barras')) {
+            exitoTotal = false;
+            errores.push(`Lote ${lote.numeroLote}: ${mensaje}`);
           }
         }
       }
 
       if (exitoTotal) {
         Alert.alert('✅ Éxito', 'Producto(s) registrado(s) correctamente');
-        navigation.navigate('Inventory', { user, actualizarLista: true ,   inventarioActivo: invActivoParaVolver });
+        navigation.navigate('Inventory', { user, actualizarLista: true, inventarioActivo: invActivoParaVolver });
       } else {
         Alert.alert('⚠️ Advertencia', 'Algunos lotes no pudieron guardarse:\n' + errores.join('\n'));
       }
@@ -579,11 +687,12 @@ const invActivoParaVolver =
   };
 
   const handleCancel = () => {
-    if (esObligatorio && lotes.length > 0) {
+    const lotesAGuardar = tabActivo === 'ORVIT' ? lotesOrvit : lotesQfAlmacen;
+
+    if (esObligatorio && lotesAGuardar.length > 0) {
       Alert.alert('Atención', 'Debe guardar la cantidad antes de salir');
     } else {
-      navigation.navigate('Inventory', { user,
-  inventarioActivo: invActivoParaVolver    });
+      navigation.navigate('Inventory', { user, inventarioActivo: invActivoParaVolver });
     }
   };
 
@@ -609,12 +718,61 @@ const invActivoParaVolver =
     return String(fecha);
   };
 
-  const lotesFiltrados = lotes.filter(lote => {
+  let lotesAMostrar = lotes;
+  if (fromScanner || modoEditarReal) {
+    lotesAMostrar = tabActivo === 'ORVIT' ? lotesOrvit : lotesQfAlmacen;
+  }
+
+  // 🆕 CAMBIO 4: Helper para saber si un lote es el escaneado
+  const esLoteEscaneado = (lote) => {
+    return loteEscaneadoInfo &&
+      String(lote.numeroLote).trim().toUpperCase() === String(loteEscaneadoInfo.numLote).trim().toUpperCase() &&
+      normalizarFecha(lote.fechaRecepcion) === normalizarFecha(loteEscaneadoInfo.fechaRecepcion);
+  };
+
+  // 🆕 CAMBIO 2: El lote escaneado SIEMPRE se muestra, sin importar el filtro
+  const lotesFiltrados = lotesAMostrar.filter(lote => {
+    if (esLoteEscaneado(lote)) return true;
+
     const cantExistencial = parseFloat(lote.cantidadExistencial) || 0;
     if (filtroCantidad === 'CON_CANTIDAD') return cantExistencial > 0;
     if (filtroCantidad === 'SIN_CANTIDAD') return cantExistencial <= 0;
     return true;
   });
+
+  // 🆕 CAMBIO 5: Scroll automático al lote escaneado
+  useEffect(() => {
+    if (!fromScanner || !loteEscaneadoInfo) return;
+    if (scrolledToLoteRef.current) return;
+    if (lotesFiltrados.length === 0) return;
+
+    const loteScan = lotesFiltrados.find(l => esLoteEscaneado(l));
+    if (!loteScan) return;
+
+    const key = loteScan.key || loteScan.groupKey;
+    const rowRef = loteRowRefs.current[key];
+    const scrollRef = scrollViewRef.current;
+    const cardRef = tableCardRef.current;
+
+    if (!rowRef || !scrollRef || !cardRef) return;
+
+    // Medimos la posición de la fila relativa a la tabla, y sumamos la posición de la tabla
+    rowRef.measureLayout(
+      cardRef,
+      (x, y) => {
+        cardRef.measureLayout(
+          scrollRef,
+          (cx, cy) => {
+            const targetY = Math.max(0, cy + y - 80);
+            scrollRef.scrollTo({ y: targetY, animated: true });
+            scrolledToLoteRef.current = true;
+          },
+          () => {}
+        );
+      },
+      () => {}
+    );
+  }, [lotesFiltrados, fromScanner, loteEscaneadoInfo, tabActivo]);
 
   if (loading) {
     return (
@@ -625,8 +783,10 @@ const invActivoParaVolver =
     );
   }
 
+  const isTabLoading = tabActivo === 'ORVIT' ? loadingTabOrvit : loadingTabQf;
+
   return (
-    <ScrollView style={styles.container}>
+    <ScrollView ref={scrollViewRef} style={styles.container}>
       <Text style={styles.title}>
         {modoEditarReal 
           ? '✏️ Editar Producto' 
@@ -639,98 +799,68 @@ const invActivoParaVolver =
       
       <View style={styles.card}>
         <Text style={styles.label}>🆔 ID Producto</Text>
-        <TextInput
-          style={[styles.input, styles.disabledInput]}
-          value={product.idProducto}
-          editable={false}
-        />
+        <TextInput style={[styles.input, styles.disabledInput]} value={product.idProducto} editable={false} />
         
         <Text style={styles.label}>📝 Sucursal Origen</Text>
-        <TextInput
-          style={[styles.input, styles.disabledInput]}
-          value={product.nombresucursal}
-          editable={false}
-        />
+        <TextInput style={[styles.input, styles.disabledInput]} value={product.nombresucursal} editable={false} />
 
         <Text style={styles.label}>🚚 Sucursal Destino</Text>
-        <TextInput
-          style={[styles.input, styles.disabledInput]}
-          value={product.sucursal_destino}
-          editable={false}
-        />
+        <TextInput style={[styles.input, styles.disabledInput]} value={product.sucursal_destino} editable={false} />
 
         <Text style={styles.label}>📝 Descripción *</Text>
-        <TextInput
-          style={[styles.input, styles.textArea]}
-          value={product.descripcion}
-          onChangeText={(text) => setProduct({...product, descripcion: text})}
-          multiline
-          numberOfLines={3}
-        />
+        <TextInput style={[styles.input, styles.textArea]} value={product.descripcion} onChangeText={(text) => setProduct({...product, descripcion: text})} multiline numberOfLines={3} />
 
         <Text style={styles.label}>🔢 Número de Lote (del producto escaneado)</Text>
-        <TextInput
-          style={[styles.input, styles.disabledInput]}
-          value={product.numLote}
-          editable={false}
-        />
+        <TextInput style={[styles.input, styles.disabledInput]} value={product.numLote} editable={false} />
 
         <Text style={styles.sectionTitle}>📅 Información adicional (opcional)</Text>
         
         <Text style={styles.label}>🏭 Fecha de Fabricación</Text>
-        <TextInput
-          style={styles.input}
-          value={product.fechaFabricacion}
-          onChangeText={(text) => setProduct({...product, fechaFabricacion: text})}
-          placeholder="YYYY-MM-DD"
-        />
+        <TextInput style={styles.input} value={product.fechaFabricacion} onChangeText={(text) => setProduct({...product, fechaFabricacion: text})} placeholder="YYYY-MM-DD" />
 
         <Text style={styles.label}>⏰ Fecha de Validez</Text>
-        <TextInput
-          style={styles.input}
-          value={product.fechaValidez}
-          onChangeText={(text) => setProduct({...product, fechaValidez: text})}
-          placeholder="YYYY-MM-DD"
-        />
+        <TextInput style={styles.input} value={product.fechaValidez} onChangeText={(text) => setProduct({...product, fechaValidez: text})} placeholder="YYYY-MM-DD" />
 
         <Text style={styles.label}>📅 Fecha de Recepción</Text>
-        <TextInput
-          style={styles.input}
-          value={product.fechaRecepcion}
-          onChangeText={(text) => setProduct({...product, fechaRecepcion: text})}
-          placeholder="YYYY-MM-DD"
-        />
+        <TextInput style={styles.input} value={product.fechaRecepcion} onChangeText={(text) => setProduct({...product, fechaRecepcion: text})} placeholder="YYYY-MM-DD" />
       </View>
 
-      <View style={styles.tableCard}>
+      <View ref={tableCardRef} style={styles.tableCard}>
         <Text style={styles.tableTitle}>📦 Lotes del Producto</Text>
 
+        {(fromScanner || modoEditarReal) && (
+          <View style={{ flexDirection: 'row', backgroundColor: '#e0e0e0', borderRadius: 8, overflow: 'hidden', marginBottom: 12 }}>
+            <TouchableOpacity
+              style={{ flex: 1, paddingVertical: 10, alignItems: 'center', backgroundColor: tabActivo === 'ORVIT' ? '#3498db' : 'transparent' }}
+              onPress={() => handleTabChange('ORVIT')}
+            >
+              <Text style={{ fontSize: 12, fontWeight: 'bold', color: tabActivo === 'ORVIT' ? '#fff' : '#7f8c8d' }}>
+                🏬 ORVIT ({lotesOrvit.length})
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={{ flex: 1, paddingVertical: 10, alignItems: 'center', backgroundColor: tabActivo === 'QF_ALMACEN' ? '#3498db' : 'transparent' }}
+              onPress={() => handleTabChange('QF_ALMACEN')}
+            >
+              <Text style={{ fontSize: 12, fontWeight: 'bold', color: tabActivo === 'QF_ALMACEN' ? '#fff' : '#7f8c8d' }}>
+                🏬 QF ALMACEN ({lotesQfAlmacen.length})
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         <View style={styles.filterContainer}>
-          <TouchableOpacity 
-            style={[styles.filterTab, filtroCantidad === 'CON_CANTIDAD' && styles.filterTabActive]}
-            onPress={() => setFiltroCantidad('CON_CANTIDAD')}
-          >
-            <Text style={[styles.filterTabText, filtroCantidad === 'CON_CANTIDAD' && styles.filterTabTextActive]}>
-              Con cantidad
-            </Text>
+          <TouchableOpacity style={[styles.filterTab, filtroCantidad === 'CON_CANTIDAD' && styles.filterTabActive]} onPress={() => setFiltroCantidad('CON_CANTIDAD')}>
+            <Text style={[styles.filterTabText, filtroCantidad === 'CON_CANTIDAD' && styles.filterTabTextActive]}>Con cantidad</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity 
-            style={[styles.filterTab, filtroCantidad === 'SIN_CANTIDAD' && styles.filterTabActive]}
-            onPress={() => setFiltroCantidad('SIN_CANTIDAD')}
-          >
-            <Text style={[styles.filterTabText, filtroCantidad === 'SIN_CANTIDAD' && styles.filterTabTextActive]}>
-              Sin Cantidad
-            </Text>
+          <TouchableOpacity style={[styles.filterTab, filtroCantidad === 'SIN_CANTIDAD' && styles.filterTabActive]} onPress={() => setFiltroCantidad('SIN_CANTIDAD')}>
+            <Text style={[styles.filterTabText, filtroCantidad === 'SIN_CANTIDAD' && styles.filterTabTextActive]}>Sin Cantidad</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity 
-            style={[styles.filterTab, filtroCantidad === 'TODOS' && styles.filterTabActive]}
-            onPress={() => setFiltroCantidad('TODOS')}
-          >
-            <Text style={[styles.filterTabText, filtroCantidad === 'TODOS' && styles.filterTabTextActive]}>
-              Todos
-            </Text>
+          <TouchableOpacity style={[styles.filterTab, filtroCantidad === 'TODOS' && styles.filterTabActive]} onPress={() => setFiltroCantidad('TODOS')}>
+            <Text style={[styles.filterTabText, filtroCantidad === 'TODOS' && styles.filterTabTextActive]}>Todos</Text>
           </TouchableOpacity>
         </View>
 
@@ -740,7 +870,7 @@ const invActivoParaVolver =
           <Text style={[styles.headerCell, styles.colUbicacion]}>Ubicación</Text>
         </View>
 
-        {loadingLotes ? (
+        {(loadingLotes || isTabLoading) ? (
           <View style={styles.emptyTable}>
             <ActivityIndicator size="small" color="#3498db" />
             <Text style={[styles.emptyTableText, { marginTop: 8 }]}>Cargando lotes...</Text>
@@ -748,7 +878,7 @@ const invActivoParaVolver =
         ) : lotesFiltrados.length === 0 ? (
           <View style={styles.emptyTable}>
             <Text style={styles.emptyTableText}>
-              {lotes.length === 0
+              {lotesAMostrar.length === 0
                 ? 'No se encontraron lotes para este producto en el almacén seleccionado'
                 : filtroCantidad === 'CON_CANTIDAD'
                   ? 'No hay lotes con cantidad > 0'
@@ -757,64 +887,74 @@ const invActivoParaVolver =
                     : 'Sin lotes para mostrar'}
             </Text>
 
-            {lotes.length === 0 && (
+            {lotesAMostrar.length === 0 && (
               <TouchableOpacity
                 style={styles.volverButton}
-                onPress={() => navigation.navigate('Inventory', { user ,
-    inventarioActivo: invActivoParaVolver     })}
+                onPress={() => navigation.navigate('Inventory', { user, inventarioActivo: invActivoParaVolver })}
               >
                 <Text style={styles.volverButtonText}>← Volver al inventario</Text>
               </TouchableOpacity>
             )}
           </View>
         ) : (
-          lotesFiltrados.map((lote, index) => (
-            <View 
-              key={lote.key || index} 
-              style={[
-                styles.tableRow, 
-                index % 2 === 1 && styles.tableRowAlt
-              ]}
-            >
-              <View style={styles.colLote}>
-                <Text style={styles.loteText}>
-                  {lote.numeroLote}
-                </Text>
-                {formatFechaValidez(lote.fechaValidez) ? (
-                  <Text style={styles.vencimientoText}>
-                    📅 {formatFechaValidez(lote.fechaValidez)}
+          lotesFiltrados.map((lote, index) => {
+            // 🆕 CAMBIO 4: usamos el helper
+            const esElLoteEscaneado = esLoteEscaneado(lote);
+            const rowKey = lote.key || lote.groupKey;
+
+            return (
+              <View 
+                key={rowKey} 
+                ref={(ref) => { loteRowRefs.current[rowKey] = ref; }}
+                style={[
+                  styles.tableRow, 
+                  index % 2 === 1 && styles.tableRowAlt,
+                  esElLoteEscaneado && styles.tableRowHighlight // 🆕 PINTAMOS LA FILA
+                ]}
+              >
+                <View style={styles.colLote}>
+                  <Text style={[styles.loteText, esElLoteEscaneado && { color: '#155724' }]}>
+                    {lote.numeroLote}
                   </Text>
-                ) : null}
-              </View>
+                  {formatFechaValidez(lote.fechaValidez) ? (
+                    <Text style={styles.vencimientoText}>
+                      📅 {formatFechaValidez(lote.fechaValidez)}
+                    </Text>
+                  ) : null}
+                </View>
 
-              <View style={styles.colCantidad}>
-                <TextInput
-                  style={styles.ajustarInput}
-                  value={lote.cantInput}
-                  onChangeText={(text) => handleCantidadChange(text, lote.key || lote.groupKey)}
-                  placeholder="0"
-                  placeholderTextColor="#bbb"
-                  keyboardType="numeric"
-                />
-              </View>
+                <View style={styles.colCantidad}>
+                  <TextInput
+                    style={[
+                      styles.ajustarInput,
+                      esElLoteEscaneado && styles.ajustarInputHighlight // 🆕 PINTAMOS EL INPUT
+                    ]}
+                    value={lote.cantInput}
+                    onChangeText={(text) => handleCantidadChange(text, lote.key || lote.groupKey)}
+                    placeholder="0"
+                    placeholderTextColor="#bbb"
+                    keyboardType="numeric"
+                  />
+                </View>
 
-              <View style={styles.colUbicacion}>
-                <TextInput
-                  style={styles.ubicacionInputLote}
-                  value={lote.ubicacionInput}
-                  onChangeText={(text) => handleUbicacionChange(text, lote.key || lote.groupKey)}
-                  placeholder="-"
-                  placeholderTextColor="#bbb"
-                />
+                <View style={styles.colUbicacion}>
+                  <TextInput
+                    style={styles.ubicacionInputLote}
+                    value={lote.ubicacionInput}
+                    onChangeText={(text) => handleUbicacionChange(text, lote.key || lote.groupKey)}
+                    placeholder="-"
+                    placeholderTextColor="#bbb"
+                  />
+                </View>
               </View>
-            </View>
-          ))
+            );
+          })
         )}
 
-        {!loadingLotes && lotes.length > 0 && (
+        {!loadingLotes && lotesAMostrar.length > 0 && (
           <View style={styles.resumenContainer}>
             <Text style={styles.resumenText}>
-              Total: {lotes.length} lote(s) · Mostrando: {lotesFiltrados.length}
+              Total: {lotesAMostrar.length} lote(s) · Mostrando: {lotesFiltrados.length}
             </Text>
           </View>
         )}
@@ -840,143 +980,42 @@ const styles = StyleSheet.create({
   centerContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   loadingText: { marginTop: 10, color: '#7f8c8d' },
   title: { fontSize: 22, fontWeight: 'bold', marginBottom: 15, color: '#2c3e50', textAlign: 'center' },
-  badgeContainer: {
-    backgroundColor: '#34495e',
-    padding: 10,
-    borderRadius: 8,
-    marginBottom: 15,
-    alignItems: 'center',
-  },
+  badgeContainer: { backgroundColor: '#34495e', padding: 10, borderRadius: 8, marginBottom: 15, alignItems: 'center' },
   badgeText: { color: '#fff', fontSize: 14, fontWeight: 'bold' },
   card: { backgroundColor: '#fff', borderRadius: 10, padding: 15, marginBottom: 20, elevation: 2 },
   label: { fontSize: 14, fontWeight: 'bold', color: '#2c3e50', marginTop: 10, marginBottom: 5 },
   requiredLabel: { color: '#e74c3c' },
-  sectionTitle: { 
-    fontSize: 16, 
-    fontWeight: 'bold', 
-    color: '#2c3e50', 
-    marginTop: 20, 
-    marginBottom: 10,
-    paddingBottom: 5,
-    borderBottomWidth: 1,
-    borderBottomColor: '#ddd'
-  },
-  input: { 
-    borderWidth: 1, 
-    borderColor: '#ddd', 
-    borderRadius: 8, 
-    padding: 12, 
-    fontSize: 16, 
-    backgroundColor: '#fff' 
-  },
+  sectionTitle: { fontSize: 16, fontWeight: 'bold', color: '#2c3e50', marginTop: 20, marginBottom: 10, paddingBottom: 5, borderBottomWidth: 1, borderBottomColor: '#ddd' },
+  input: { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, padding: 12, fontSize: 16, backgroundColor: '#fff' },
   disabledInput: { backgroundColor: '#f5f5f5', color: '#999' },
   textArea: { height: 80, textAlignVertical: 'top' },
-  tableCard: {
-    backgroundColor: '#fff',
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 20,
-    elevation: 2,
-    borderWidth: 1,
-    borderColor: '#e2e8f0'
-  },
-  tableTitle: {
-    fontSize: 15,
-    fontWeight: 'bold',
-    color: '#2c3e50',
-    marginBottom: 10,
-    paddingBottom: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#eee'
-  },
-  filterContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#f1f5f9',
-    borderRadius: 8,
-    padding: 3,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  filterTab: {
-    flex: 1,
-    paddingVertical: 7,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 6,
-  },
+  tableCard: { backgroundColor: '#fff', borderRadius: 10, padding: 12, marginBottom: 20, elevation: 2, borderWidth: 1, borderColor: '#e2e8f0' },
+  tableTitle: { fontSize: 15, fontWeight: 'bold', color: '#2c3e50', marginBottom: 10, paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: '#eee' },
+  filterContainer: { flexDirection: 'row', backgroundColor: '#f1f5f9', borderRadius: 8, padding: 3, marginBottom: 12, borderWidth: 1, borderColor: '#e2e8f0' },
+  filterTab: { flex: 1, paddingVertical: 7, alignItems: 'center', justifyContent: 'center', borderRadius: 6 },
   filterTabActive: { backgroundColor: '#3498db', elevation: 1 },
   filterTabText: { fontSize: 12, fontWeight: '600', color: '#64748b', textAlign: 'center' },
   filterTabTextActive: { color: '#fff', fontWeight: 'bold' },
-  tableHeader: {
-    flexDirection: 'row',
-    backgroundColor: '#2c3e50',
-    borderRadius: 6,
-    paddingVertical: 8,
-    paddingHorizontal: 6,
-    alignItems: 'center',
-  },
+  tableHeader: { flexDirection: 'row', backgroundColor: '#2c3e50', borderRadius: 6, paddingVertical: 8, paddingHorizontal: 6, alignItems: 'center' },
   headerCell: { color: '#fff', fontWeight: 'bold', fontSize: 11, textAlign: 'center' },
-  tableRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
+  tableRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 6, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
   tableRowAlt: { backgroundColor: '#f8fafc' },
+  // 🆕 ESTILOS PARA RESALTAR LA FILA ESCANEADA
+  tableRowHighlight: { backgroundColor: '#d4edda', borderLeftWidth: 4, borderLeftColor: '#28a745' },
   colLote: { flex: 1.3, paddingRight: 6, justifyContent: 'center' },
   colCantidad: { flex: 0.9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
   colUbicacion: { flex: 1.2, paddingLeft: 4, alignItems: 'center', justifyContent: 'center' },
   loteText: { fontSize: 11, fontWeight: 'bold', color: '#334155', flexWrap: 'wrap' },
   vencimientoText: { fontSize: 9, color: '#64748b', marginTop: 2, fontWeight: '500' },
-  ajustarInput: {
-    borderWidth: 1.5,
-    borderColor: '#27ae60',
-    borderRadius: 6,
-    paddingVertical: 5,
-    paddingHorizontal: 4,
-    fontSize: 13,
-    fontWeight: 'bold',
-    textAlign: 'center',
-    backgroundColor: '#fff',
-    width: '100%',
-    color: '#27ae60'
-  },
-  ubicacionInputLote: {
-    borderWidth: 1.5,
-    borderColor: '#3498db',
-    borderRadius: 6,
-    paddingVertical: 5,
-    paddingHorizontal: 4,
-    fontSize: 12,
-    textAlign: 'center',
-    backgroundColor: '#fff',
-    width: '100%',
-    color: '#2c3e50'
-  },
+  ajustarInput: { borderWidth: 1.5, borderColor: '#27ae60', borderRadius: 6, paddingVertical: 5, paddingHorizontal: 4, fontSize: 13, fontWeight: 'bold', textAlign: 'center', backgroundColor: '#fff', width: '100%', color: '#27ae60' },
+  // 🆕 ESTILO PARA EL INPUT DEL LOTE ESCANEADO
+  ajustarInputHighlight: { borderColor: '#155724', backgroundColor: '#e8f5e9' },
+  ubicacionInputLote: { borderWidth: 1.5, borderColor: '#3498db', borderRadius: 6, paddingVertical: 5, paddingHorizontal: 4, fontSize: 12, textAlign: 'center', backgroundColor: '#fff', width: '100%', color: '#2c3e50' },
   emptyTable: { padding: 20, alignItems: 'center' },
   emptyTableText: { color: '#94a3b8', fontSize: 13, fontStyle: 'italic', textAlign: 'center' },
-  volverButton: {
-    marginTop: 15,
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-    backgroundColor: '#95a5a6',
-    borderRadius: 8,
-  },
-  volverButtonText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    fontSize: 14,
-  },
-  resumenContainer: {
-    marginTop: 10,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#eee',
-    alignItems: 'center',
-  },
+  volverButton: { marginTop: 15, paddingVertical: 10, paddingHorizontal: 20, backgroundColor: '#95a5a6', borderRadius: 8 },
+  volverButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
+  resumenContainer: { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#eee', alignItems: 'center' },
   resumenText: { fontSize: 11, color: '#64748b', fontWeight: '600' },
   buttonRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 10, marginBottom: 30 },
   button: { flex: 1, padding: 15, borderRadius: 10, alignItems: 'center' },
