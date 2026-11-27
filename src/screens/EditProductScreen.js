@@ -189,15 +189,14 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     loadInitialData();
   }, []);
 
+  // 🆕 CAMBIO: Precargar AMBOS tabs en modo scanner/nuevo para que los contadores salgan correctos desde el inicio
   useEffect(() => {
-    if (fromScanner && !modoEditarReal) {
-      if (tabActivo === 'ORVIT') {
-        cargarLotesTab(67, 'ALMACEN ORVIT', setLotesOrvit, setLoadingTabOrvit);
-      } else {
-        cargarLotesTab(22, 'QF ALMACEN', setLotesQfAlmacen, setLoadingTabQf);
-      }
-    }
-  }, [tabActivo, fromScanner, modoEditarReal]);
+    if (!fromScanner || modoEditarReal) return;
+    if (!barcode) return;
+
+    cargarLotesTab(67, 'ALMACEN ORVIT', setLotesOrvit, setLoadingTabOrvit);
+    cargarLotesTab(22, 'QF ALMACEN', setLotesQfAlmacen, setLoadingTabQf);
+  }, [fromScanner, modoEditarReal, barcode]);
 
   // 🆕 CAMBIO 1: Auto-selección del filtro según el lote escaneado, DESPUÉS de cargar los lotes
   useEffect(() => {
