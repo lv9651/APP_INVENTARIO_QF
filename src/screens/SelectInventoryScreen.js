@@ -9,7 +9,8 @@ import {
   exportarExcelDrogueriaPorApertura,
   obtenerHistoricoTomaInventario,
   finalizarInventario,
-  getTomaInventario 
+  getTomaInventario ,
+  listarAlmacenes
 } from '../services/api';
 
 export default function SelectInventoryScreen({ navigation, route }) {
@@ -19,25 +20,51 @@ export default function SelectInventoryScreen({ navigation, route }) {
   const [loading, setLoading] = useState(true);
   const [exportingId, setExportingId] = useState(null);
   const [reabriendoId, setReabriendoId] = useState(null);
-
+ const [almacenesMap, setAlmacenesMap] = useState({});
   const isAdmin = user?.role === 'ADMINISTRADOR';
 
   useEffect(() => {
     cargarEstadoInventario();
   }, []);
 
-  const cargarEstadoInventario = async () => {
+   const cargarEstadoInventario = async () => {
     try {
       const data = await getInventarioEstado();
+
+      // 🆕 Cargar nombres de almacenes (para mostrar "ALMACEN ORVIT" en vez de "101")
+      try {
+        const almacenesData = await listarAlmacenes();
+        const listaAlmacenes = Array.isArray(almacenesData)
+          ? almacenesData
+          : almacenesData?.data || [];
+
+        const map = {};
+        listaAlmacenes.forEach((a) => {
+          const id = a.idAlmacen ?? a.idalmacen ?? a.idtipoalmacen;
+          const nombre =
+            a.descripcion || a.nombre || a.descripcion_almacen || `Almacén ${id}`;
+          if (id != null) map[String(id)] = nombre;
+        });
+        setAlmacenesMap(map);
+      } catch (e) {
+        console.error('Error cargando almacenes:', e);
+        setAlmacenesMap({});
+      }
 
       if (data && data.success && data.data && Array.isArray(data.data)) {
         setInventariosActivos(data.data);
 
         const nombreSucursal = user?.sucursalNombre || '';
         const inventarioSucursal = data.data.find((item) => {
-          const nombreInv = (item.nombre_sucursal_inventario || '').toLowerCase().trim();
+          const nombreInv = (item.nombre_sucursal_inventario || '')
+            .toLowerCase()
+            .trim();
           const nombreUser = (nombreSucursal || '').toLowerCase().trim();
-          return nombreInv === nombreUser || nombreInv.includes(nombreUser) || nombreUser.includes(nombreInv);
+          return (
+            nombreInv === nombreUser ||
+            nombreInv.includes(nombreUser) ||
+            nombreUser.includes(nombreInv)
+          );
         });
 
         if (inventarioSucursal) {
@@ -59,7 +86,6 @@ export default function SelectInventoryScreen({ navigation, route }) {
       setLoading(false);
     }
   };
-
   // ==========================================
   // REABRIR INVENTARIO (solo admin)
   // ==========================================
@@ -526,29 +552,7 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
     return nombreInv === nombreUser || nombreInv.includes(nombreUser) || nombreUser.includes(nombreInv);
   };
 
-  const crearNuevoInventario = async () => {
-    try {
-      setLoading(true);
-      const data = await getInventarioEstado();
-      const lista = data && data.success && Array.isArray(data.data) ? data.data : inventariosActivos;
-
-      const invEnProgreso = lista.find((item) => item.estado === 'INICIADO' && esMismaSucursal(item, user));
-      if (invEnProgreso) {
-        setLoading(false);
-        const tipoDesc = invEnProgreso.tipo === 'TOTAL' ? 'GENERAL' : invEnProgreso.tipo || 'CICLICO';
-        const sucNombre = invEnProgreso.nombre_sucursal_inventario || user?.sucursalNombre || 'la sucursal';
-        Alert.alert(
-          '⚠️ Inventario en progreso',
-          `Ya existe un inventario en curso (${tipoDesc}) para ${sucNombre}.\n\nDebe finalizarse ese inventario antes de iniciar uno nuevo.`
-        );
-        return;
-      }
-    } catch (err) {
-      console.log('Error verificando inventario en curso:', err);
-    } finally {
-      setLoading(false);
-    }
-
+ const crearNuevoInventario = () => {
     const esDrog = esSucursalDrogueria(user?.sucursalId, user?.sucursalNombre);
     const targetScreen = esDrog ? 'InventoryDrogueria' : 'Inventory';
 
@@ -622,20 +626,26 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
                   </Text>
                 </View>
                 <View style={styles.inventarioDetalles}>
-                  <Text style={styles.inventarioTipo}>📋 {inv.tipo || 'PARCIAL'}</Text>
-                  {inv.fecha_inicio && (
-                    <Text style={styles.inventarioFecha}>
-                      📅 Inicio: {new Date(inv.fecha_inicio).toLocaleString()}
-                    </Text>
-                  )}
-                  <Text style={styles.inventarioTipo}>🔁 Conteo {conteoActual}</Text>
-                  {esSucursalActual && (
-                    <Text style={styles.inventarioActualTag}>⭐ Sucursal actual</Text>
-                  )}
-                  {inv.estado === 'INICIADO' && esSucursalActual && (
-                    <Text style={styles.inventarioClickTag}>👆 Toca para ingresar</Text>
-                  )}
-                </View>
+  <Text style={styles.inventarioTipo}>📋 {inv.tipo || 'PARCIAL'}</Text>
+<Text style={styles.inventarioTipo}>
+  🏬 Almacén:{' '}
+  {inv.idtipoalmacen
+    ? almacenesMap[String(inv.idtipoalmacen)] || `Almacén ${inv.idtipoalmacen}`
+    : '*'}
+</Text>
+  {inv.fecha_inicio && (
+    <Text style={styles.inventarioFecha}>
+      📅 Inicio: {new Date(inv.fecha_inicio).toLocaleString()}
+    </Text>
+  )}
+  <Text style={styles.inventarioTipo}>🔁 Conteo {conteoActual}</Text>
+  {esSucursalActual && (
+    <Text style={styles.inventarioActualTag}>⭐ Sucursal actual</Text>
+  )}
+  {inv.estado === 'INICIADO' && esSucursalActual && (
+    <Text style={styles.inventarioClickTag}>👆 Toca para ingresar</Text>
+  )}
+</View>
 
                 {/* Exportar Excel Droguería */}
                 {esDrog && (

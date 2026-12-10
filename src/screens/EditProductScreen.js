@@ -1038,22 +1038,12 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
     }
   };
 
-  const handleCancel = () => {
-    const lotesAGuardar = esSucursalConTabs
-      ? tabActivo === 'ORVIT'
-        ? lotesOrvit
-        : lotesQfAlmacen
-      : lotesUnicos;
-
-    if (esObligatorio && lotesAGuardar.length > 0) {
-      Alert.alert('Atención', 'Debe guardar la cantidad antes de salir');
-    } else {
-      navigation.navigate('Inventory', {
-        user,
-        inventarioActivo: invActivoParaVolver,
-      });
-    }
-  };
+ const handleCancel = () => {
+  navigation.navigate('Inventory', {
+    user,
+    inventarioActivo: invActivoParaVolver,
+  });
+};
 
   const formatFechaValidez = (fecha) => {
     if (!fecha) return null;

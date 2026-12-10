@@ -158,39 +158,7 @@ export default function InventoryScreen({ navigation, route }) {
 
 
   
-const obtenerPendientesConteoActual = () => {
-  if (conteoActual < 2) return [];
 
-  // Productos que el API de reconteo trae para este conteo
-  const reconteoSet = new Set(
-    (productosReconteo || []).map((r) => {
-      const cod = String(
-        r.codigoBarra || r.codigobarra || r.CodigoBarra || ''
-      ).trim();
-      return cod;
-    })
-  );
-
-  // De esos, cuáles NO tienen ningún registro en el conteo actual
-  return (productosReconteo || []).filter((r) => {
-    const cod = String(
-      r.codigoBarra || r.codigobarra || r.CodigoBarra || ''
-    ).trim();
-    const lote = String(r.numLote || r.NumLote || '').trim().toUpperCase();
-
-    // Busca en items si ese código+lote tiene registro en conteoActual
-    const item = items.find((i) => i.codigobarra === cod);
-    if (!item) return true; // ni siquiera está en la lista → pendiente
-
-    const tieneRegistroConteo = (item.lotes || []).some(
-      (l) =>
-        String(l.numLote).trim().toUpperCase() === lote &&
-        Number(l.conteo || 1) === conteoActual
-    );
-
-    return !tieneRegistroConteo;
-  });
-};
 
   
 
@@ -334,26 +302,7 @@ setItems(itemsList);
   };
 
 
-   const handleSalir = () => {
-    const pendientes = obtenerPendientesConteoActual();
-
-    if (conteoActual >= 2 && pendientes.length > 0) {
-      const lista = pendientes
-        .map((p) => {
-          const cod = p.codigoBarra || p.codigobarra || p.CodigoBarra || '?';
-          const lote = p.numLote || p.NumLote || 'S/L';
-          return `• ${cod} — Lote ${lote}`;
-        })
-        .join('\n');
-
-      Alert.alert(
-        `⚠️ Faltan registrar productos del conteo ${conteoActual}`,
-        `Los siguientes productos aún no tienen registro en este conteo:\n\n${lista}\n\nDebes registrarlos antes de salir.`,
-        [{ text: 'OK' }]
-      );
-      return;
-    }
-
+const handleSalir = () => {
     navigation.replace('SelectInventory', { user });
   };
    useEffect(() => {
@@ -369,26 +318,43 @@ setItems(itemsList);
     const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
     return () => sub.remove();
   }, [conteoActual, productosReconteo, items]);
-  const handleIniciarInventario = () => {
+   const handleIniciarInventario = () => {
     if (!tipoInventario) return Alert.alert('Error', 'Seleccione un tipo de inventario');
     if (!almacenSeleccionado) return Alert.alert('Error', 'Seleccione un almacén');
 
-    if (String(idSucursalInventario) === ID_SUCURSAL_CENTRAL && String(almacenSeleccionado.idAlmacen) !== ID_ALMACEN_LAB_CENTRAL) {
-      return Alert.alert('❌ Error', 'La sucursal Central solo permite el almacén LAB CENTRAL (ID 100).');
+    if (
+      String(idSucursalInventario) === ID_SUCURSAL_CENTRAL &&
+      String(almacenSeleccionado.idAlmacen) !== ID_ALMACEN_LAB_CENTRAL
+    ) {
+      return Alert.alert(
+        '❌ Error',
+        'La sucursal Central solo permite el almacén LAB CENTRAL (ID 100).'
+      );
     }
-    if (String(idSucursalInventario) !== ID_SUCURSAL_CENTRAL && String(almacenSeleccionado.idAlmacen) === ID_ALMACEN_LAB_CENTRAL) {
-      return Alert.alert('❌ Error', 'El almacén LAB CENTRAL solo está disponible para la sucursal Central.');
+    if (
+      String(idSucursalInventario) !== ID_SUCURSAL_CENTRAL &&
+      String(almacenSeleccionado.idAlmacen) === ID_ALMACEN_LAB_CENTRAL
+    ) {
+      return Alert.alert(
+        '❌ Error',
+        'El almacén LAB CENTRAL solo está disponible para la sucursal Central.'
+      );
     }
     if (!estaHabilitado(almacenSeleccionado)) {
-      return Alert.alert('🔒 Almacén bloqueado', 'El almacén seleccionado está temporalmente deshabilitado. Elija otro.');
+      return Alert.alert(
+        '🔒 Almacén bloqueado',
+        'El almacén seleccionado está temporalmente deshabilitado. Elija otro.'
+      );
     }
 
     Alert.alert(
       'Iniciar Inventario',
-      `¿Está seguro de INICIAR el inventario ${tipoInventario === 'TOTAL' ? 'TOTAL' : 'PARCIAL'}?\n\n` +
-      `🏢 Sucursal: ${user?.sucursalNombre || 'N/A'}\n` +
-      `🏬 Almacén: ${almacenSeleccionado.descripcion || 'N/A'}\n\n` +
-      `⚠️ Una vez iniciado, todos los usuarios podrán escanear productos.`,
+      `¿Está seguro de INICIAR el inventario ${
+        tipoInventario === 'TOTAL' ? 'TOTAL' : 'PARCIAL'
+      }?\n\n` +
+        `🏢 Sucursal: ${user?.sucursalNombre || 'N/A'}\n` +
+        `🏬 Almacén: ${almacenSeleccionado.descripcion || 'N/A'}\n\n` +
+        `⚠️ Una vez iniciado, todos los usuarios podrán escanear productos.`,
       [
         { text: 'Cancelar', style: 'cancel' },
         {
@@ -396,12 +362,74 @@ setItems(itemsList);
           onPress: async () => {
             setLoadingAccion(true);
             try {
+              const idSucursal = String(idSucursalInventario || '').trim();
+              const idAlmacen = String(almacenSeleccionado.idAlmacen).trim();
+
+              // 🆕 Validación: ¿ya hay un INICIADO para esta sucursal + almacén?
+              const estadoRes = await getInventarioEstado();
+              const lista = Array.isArray(estadoRes?.data)
+                ? estadoRes.data
+                : Array.isArray(estadoRes)
+                ? estadoRes
+                : [estadoRes];
+
+              console.log('🔍 [handleIniciarInventario] Comparando:', {
+                idSucursal,
+                idAlmacen,
+                totalInventarios: lista.length,
+              });
+
+              const activosDelAlmacen = lista.filter((inv) => {
+                if (!inv) return false;
+                const estado = String(inv.estado || inv.Estado || '').toUpperCase();
+                if (estado !== 'INICIADO') return false;
+
+                const sucInv = String(
+                  inv.idsucursal_inventario ?? inv.idsucursal ?? ''
+                ).trim();
+                const almInv = String(
+                  inv.idtipoalmacen ?? inv.idalmacen ?? ''
+                ).trim();
+
+                return sucInv === idSucursal && almInv === idAlmacen;
+              });
+
+              console.log(
+                '🔍 [handleIniciarInventario] activosDelAlmacen:',
+                activosDelAlmacen.map((i) => ({
+                  id: i.idaperturainventario,
+                  sucursal: i.idsucursal_inventario,
+                  almacen: i.idtipoalmacen,
+                  conteo: i.conteo_actual,
+                }))
+              );
+
+              if (activosDelAlmacen.length > 0) {
+                const ids = activosDelAlmacen
+                  .map((i) => i.idaperturainventario || i.id)
+                  .join(', ');
+
+                Alert.alert(
+                  '⚠️ Inventario en curso',
+                  `Ya existe un inventario en curso para:\n\n` +
+                    `🏢 Sucursal: ${user?.sucursalNombre || idSucursal}\n` +
+                    `🏬 Almacén: ${almacenSeleccionado.descripcion || idAlmacen}\n` +
+                    `📋 Apertura(s): ${ids}\n\n` +
+                    `Debes finalizarlo antes de iniciar uno nuevo en este almacén.`,
+                  [{ text: 'OK', style: 'cancel' }]
+                );
+                setLoadingAccion(false);
+                return;
+              }
+
+              // ✅ No hay activo → procede a iniciar
               const result = await iniciarInventario(
                 tipoInventario,
                 String(user?.id),
-                String(user?.sucursalId || ''),
-                almacenSeleccionado.idAlmacen
+                idSucursal,
+                idAlmacen
               );
+
               if (result.success) {
                 setInventarioEstado('INICIADO');
                 setFechaInicioInventario(new Date().toLocaleString());
@@ -409,21 +437,30 @@ setItems(itemsList);
                 setConteoActual(nuevoConteo);
 
                 const nuevoInventario = {
-                  idaperturainventario: result.idaperturainventario || result.id || null,
+                  idaperturainventario:
+                    result.idaperturainventario || result.id || null,
                   estado: 'INICIADO',
                   tipo: tipoInventario,
                   idtipoalmacen: almacenSeleccionado.idAlmacen,
-                  idsucursal_inventario: String(user?.sucursalId || user?.idsucursal || ''),
+                  idsucursal_inventario: String(
+                    user?.sucursalId || user?.idsucursal || ''
+                  ),
                   nombre_sucursal_inventario: user?.sucursalNombre || '',
                   fecha_inicio: new Date().toISOString(),
                   conteo_actual: nuevoConteo,
                 };
 
                 navigation.setParams({ inventarioActivo: nuevoInventario });
-                Alert.alert('✅ Éxito', result.mensaje || `Inventario iniciado correctamente`);
+                Alert.alert(
+                  '✅ Éxito',
+                  result.mensaje || `Inventario iniciado correctamente`
+                );
                 loadProducts();
               } else {
-                Alert.alert('Error', result.message || 'No se pudo iniciar el inventario');
+                Alert.alert(
+                  'Error',
+                  result.message || 'No se pudo iniciar el inventario'
+                );
               }
             } catch (error) {
               Alert.alert('Error', 'No se pudo iniciar el inventario');
@@ -435,7 +472,6 @@ setItems(itemsList);
       ]
     );
   };
-
   const handleFinalizarInventario = () => {
     const totalUnits = items.reduce((sum, i) => sum + (i.cantidad_nueva || 0), 0);
     Alert.alert(
@@ -786,21 +822,31 @@ const c3 = arr
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.userName}>👤 {user?.empleado || user?.name || user?.username || 'Usuario'}</Text>
-          <Text style={styles.userRole}>📛 Rol: {user?.role || 'Sin rol'}</Text>
-          {user?.sucursalNombre && (
-            <Text style={styles.sucursalLogueado}>🏢 Sucursal: {user.sucursalNombre}</Text>
-          )}
-          {conteoActual > 1 && (
-            <Text style={styles.conteoBadge}>🔁 Conteo {conteoActual}</Text>
-          )}
-        </View>
-        <TouchableOpacity onPress={handleSalir}>
-          <Text style={styles.logoutText}>🚪 Salir</Text>
-        </TouchableOpacity>
-      </View>
+ <View style={styles.header}>
+  <View>
+    <Text style={styles.userName}>👤 {user?.empleado || user?.name || user?.username || 'Usuario'}</Text>
+    <Text style={styles.userRole}>📛 Rol: {user?.role || 'Sin rol'}</Text>
+    {user?.sucursalNombre && (
+      <Text style={styles.sucursalLogueado}>🏢 Sucursal: {user.sucursalNombre}</Text>
+    )}
+    {/* 🆕 Almacén seleccionado */}
+{inventarioActivo?.nombre_almacen ? (
+  <Text style={styles.almacenHeader}>
+    🏬 Almacén: {inventarioActivo.nombre_almacen}
+  </Text>
+) : almacenSeleccionado ? (
+  <Text style={styles.almacenHeader}>
+    🏬 Almacén: {almacenSeleccionado.descripcion || `Almacén ${almacenSeleccionado.idAlmacen}`}
+  </Text>
+) : null}
+    {conteoActual > 1 && (
+      <Text style={styles.conteoBadge}>🔁 Conteo {conteoActual}</Text>
+    )}
+  </View>
+  <TouchableOpacity onPress={handleSalir}>
+    <Text style={styles.logoutText}>🚪 Salir</Text>
+  </TouchableOpacity>
+</View>
 
       <FlatList
         data={items}
