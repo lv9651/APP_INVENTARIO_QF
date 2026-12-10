@@ -13,7 +13,8 @@ export default function ScannerScreen({
   navigation, 
   user, 
   idaperturainventario, 
-  inventarioActivo: inventarioActivoParam
+  inventarioActivo: inventarioActivoParam,
+  conteoActual = 1,
 }) {
   const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
@@ -99,6 +100,11 @@ export default function ScannerScreen({
       const destino = calcularSucursalDestino(user, productOrigenId, productOrigenNombre);
       
       onClose();
+
+      const conteoParaEditar = Number(
+        inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1
+      );
+      console.log('🔍 [Scanner → Edit] conteoActual =', conteoParaEditar);
   
       navigation.navigate('EditProduct', { 
         barcode: barcode, 
@@ -109,6 +115,7 @@ export default function ScannerScreen({
         idaperturainventario: idaperturainventario, 
         idtipoalmacen: inventarioActivoParam?.idtipoalmacen || null,
         inventarioActivo: inventarioActivoParam,  
+        conteoActual: conteoParaEditar,
         productoData: {
           ...productFromCatalog,
           idsucursal_destino: destino.idsucursal_destino,

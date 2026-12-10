@@ -338,39 +338,73 @@ export const iniciarInventario = async (tipo, usuario, idsucursal, idtipoalmacen
 };
 
 // Finalizar inventario (solo ADMIN)
-export const finalizarInventario = async (idEmpleado, idaperturainventario) => {
+export const finalizarInventario = async (
+  idEmpleado,
+  idaperturainventario,
+  conteoActual = 1,
+  finalizar = false
+) => {
   try {
-    console.log('📡 Enviando finalizar:', { idEmpleado, idaperturainventario });
-    
+    const body = {
+      usuario: String(idEmpleado),
+      idaperturainventario,
+      conteo_actual: conteoActual,
+      finalizar: finalizar === true,
+    };
+
+    console.log('📡 Enviando finalizar (BODY REAL):', body);   // 🆕
+
     const response = await fetch(`${API_BASE_URL}/api/Etiqueta/finalizar-inventario`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify({
-        usuario: idEmpleado,
-        idaperturainventario: idaperturainventario  // ✅ SOLO EL ID
-      })
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(body),
     });
-    
+
     const result = await response.json();
     console.log('✅ Resultado finalizar:', result);
-    
+
     return {
-      success: result.success,
-      mensaje: result.message
+      success: result.success === true,
+      mensaje: result.message || result.mensaje,
+      finalizado: result.finalizado === true,
+      conteo_actual: result.conteo_actual ?? null,
     };
-    
   } catch (error) {
     console.error('Error finalizando inventario:', error);
-    return { 
-      success: false, 
-      message: error.message || 'Error al conectar con el servidor' 
-    };
+    return { success: false, mensaje: error.message || 'Error al conectar con el servidor' };
   }
 };
 
+
+export const getProductosReconteo = async (
+  idaperturainventario,
+  conteoActual,
+  idEmpleado,
+  esAdmin = false
+) => {
+  try {
+    const url =
+      `${API_BASE_URL}/api/Etiqueta/productos-reconteo` +
+      `?idaperturainventario=${idaperturainventario}` +
+      `&conteo_actual=${conteoActual}` +
+      `&idEmpleado=${idEmpleado}` +
+      `&esAdmin=${esAdmin ? 'true' : 'false'}`;
+
+    const response = await fetch(url, { headers: { 'Accept': 'application/json' } });
+    if (!response.ok) return [];
+
+    const text = await response.text();
+    if (!text || text.trim() === '') return [];
+
+    const result = JSON.parse(text);
+    if (Array.isArray(result)) return result;
+    if (Array.isArray(result.data)) return result.data;
+    return [];
+  } catch (error) {
+    console.error('❌ getProductosReconteo:', error);
+    return [];
+  }
+};
 // Validar si se puede escanear (antes de cada escaneo)
 export const validarPuedeEscanear = async (idsucursal) => {
   try {
@@ -389,7 +423,7 @@ export const validarPuedeEscanear = async (idsucursal) => {
 
 
 
-export const insertTomaInventario = async (productData, user,idaperturainventario = null) => {
+export const insertTomaInventario = async (productData, user,idaperturainventario = null ,conteoActual = 1) => {
   try {
     const bodyData = {
       CodigoBarra: productData.codigobarra,
@@ -411,7 +445,8 @@ export const insertTomaInventario = async (productData, user,idaperturainventari
       nombresucursal_logueado: user?.sucursalNombre || '',
       ubicacion: productData.ubicacion,
       Cant_nueva: productData.cant_Nueva || 0,
-      idaperturainventario: idaperturainventario  
+      idaperturainventario: idaperturainventario  ,
+      conteo_actual: conteoActual,
     };
     
     console.log('📤 Enviando datos:', JSON.stringify(bodyData, null, 2));

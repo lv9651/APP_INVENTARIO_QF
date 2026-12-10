@@ -64,15 +64,10 @@ const agruparLotesGeneral = (
     const idProducto = String(item.idproducto || item.idProducto || '0').trim();
     const numLote = String(item.numeroLote || item.numLote || 'S/L').trim();
     const fValidezRaw = item.fechavalidez || item.fechaValidez || null;
-    const fValidezNorm = normalizarFecha(fValidezRaw);
-
     const fRecepcionRaw = item.fecharecepcion || item.fechaRecepcion || null;
     const fRecepcionNorm = normalizarFecha(fRecepcionRaw);
-
     const idsucursal = String(item.idsucursal || defaultSucursalId).trim();
-
     const groupKey = `${idProducto}__${numLote.toUpperCase()}__${fRecepcionNorm}__${idsucursal}`;
-
     const cantExistNum =
       parseFloat(item.cantidadExistencial ?? item.cantExistencial ?? 0) || 0;
 
@@ -149,6 +144,9 @@ const detectarAdmin = (user) => {
   );
 };
 
+const SUCURSAL_ORVIT = 67;
+const SUCURSAL_QF_ALMACEN = 22;
+
 export default function EditProductScreen({ route, navigation: navigationProp }) {
   const navigation = useNavigation() || navigationProp;
 
@@ -164,9 +162,21 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     idaperturainventario,
     idtipoalmacen,
     inventarioActivo,
+    conteoActual: conteoActualParam,
   } = params;
 
   const esAdmin = detectarAdmin(user);
+const conteoActual = Number(
+  inventarioActivo?.conteo_actual ?? conteoActualParam ?? 1
+);
+
+  console.log('🔍 [Edit] conteoActualParam =', conteoActualParam);
+  console.log('🔍 [Edit] inventarioActivo?.conteo_actual =', inventarioActivo?.conteo_actual);
+  console.log('🔍 [Edit] conteoActual final =', conteoActual);
+
+  const sucursalUsuario = Number(user?.sucursalId || 0);
+  const esSucursalConTabs =
+    sucursalUsuario === SUCURSAL_ORVIT || sucursalUsuario === SUCURSAL_QF_ALMACEN;
 
   const [tabActivo, setTabActivo] = useState('ORVIT');
   const [loteEscaneadoInfo, setLoteEscaneadoInfo] = useState(null);
@@ -198,6 +208,9 @@ export default function EditProductScreen({ route, navigation: navigationProp })
   const [loadingTabOrvit, setLoadingTabOrvit] = useState(false);
   const [loadingTabQf, setLoadingTabQf] = useState(false);
 
+  const [lotesUnicos, setLotesUnicos] = useState([]);
+  const [loadingTabUnico, setLoadingTabUnico] = useState(false);
+
   const scrollViewRef = useRef(null);
   const tableCardRef = useRef(null);
   const loteRowRefs = useRef({});
@@ -209,7 +222,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         Alert.alert('Atención', 'Debe guardar la cantidad antes de salir', [{ text: 'OK' }]);
         return true;
       });
-
       navigation.setOptions({ headerLeft: () => null, gestureEnabled: false });
       return () => backHandler.remove();
     } else {
@@ -225,14 +237,28 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     if (!fromScanner || modoEditarReal) return;
     if (!barcode) return;
 
-    cargarLotesTab(67, 'ALMACEN ORVIT', setLotesOrvit, setLoadingTabOrvit);
-    cargarLotesTab(22, 'QF ALMACEN', setLotesQfAlmacen, setLoadingTabQf);
-  }, [fromScanner, modoEditarReal, barcode]);
+    if (esSucursalConTabs) {
+      cargarLotesTab(SUCURSAL_ORVIT, 'ALMACEN ORVIT', setLotesOrvit, setLoadingTabOrvit);
+      cargarLotesTab(SUCURSAL_QF_ALMACEN, 'QF ALMACEN', setLotesQfAlmacen, setLoadingTabQf);
+    } else {
+      cargarLotesTab(
+        sucursalUsuario,
+        user?.sucursalNombre || 'SUCURSAL',
+        setLotesUnicos,
+        setLoadingTabUnico
+      );
+    }
+  }, [fromScanner, modoEditarReal, barcode, esSucursalConTabs, sucursalUsuario]);
 
   useEffect(() => {
     if (!fromScanner || modoEditarReal || !loteEscaneadoInfo) return;
 
-    const lotesDelTab = tabActivo === 'ORVIT' ? lotesOrvit : lotesQfAlmacen;
+    const lotesDelTab = esSucursalConTabs
+      ? tabActivo === 'ORVIT'
+        ? lotesOrvit
+        : lotesQfAlmacen
+      : lotesUnicos;
+
     if (!lotesDelTab || lotesDelTab.length === 0) return;
 
     const loteScan = lotesDelTab.find(
@@ -250,12 +276,8 @@ export default function EditProductScreen({ route, navigation: navigationProp })
       setFiltroCantidad('TODOS');
     }
   }, [
-    lotesOrvit,
-    lotesQfAlmacen,
-    tabActivo,
-    fromScanner,
-    modoEditarReal,
-    loteEscaneadoInfo,
+    lotesOrvit, lotesQfAlmacen, lotesUnicos, tabActivo,
+    fromScanner, modoEditarReal, loteEscaneadoInfo, esSucursalConTabs,
   ]);
 
   const cargarLotesTab = async (idsucursal, nombreSucursal, setLotesFn, setLoadingFn) => {
@@ -298,7 +320,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
 
     if (isEditMode) {
       try {
-        // 🆕 Traemos TODOS los registros para agrupar cantidades de todos los usuarios
         const todosLosRegistros = await getTomaInventario(null);
 
         const registrosProducto = (todosLosRegistros || []).filter((r) => {
@@ -359,6 +380,8 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           );
           const fRecepcionNorm = normalizarFecha(fechaRecepRaw);
 
+          const conteoReg = Number(pick(reg, 'conteo') || 1);   // 🆕
+
           const groupKey = `${numLote.toUpperCase()}__${fRecepcionNorm}__${idSucursalReg}`;
 
           if (!gruposMap.has(groupKey)) {
@@ -391,9 +414,8 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           }
 
           const grupo = gruposMap.get(groupKey);
-          grupo.cantidadExistencial +=
-            parseFloat(pick(reg, 'CantExistencial', 'cantExistencial') ?? 0) || 0;
-          grupo.cantidadRegistrada += cantNueva;
+      const cantExistReg = parseFloat(pick(reg, 'CantExistencial', 'cantExistencial') ?? 0) || 0;
+grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistReg);
 
           if (idToma && !grupo.idsTomaInventario.includes(idToma)) {
             grupo.idsTomaInventario.push(idToma);
@@ -418,6 +440,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
             ubicacion: ubic,
             cantNueva,
             autorOriginal,
+            conteo: conteoReg,   // 🆕
           });
         });
 
@@ -427,88 +450,104 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         const usernameActual = String(user?.username ?? '').toUpperCase();
 
         todosLosGrupos.forEach((grupo) => {
-          // Total agrupado (suma de todos los usuarios) -> Cant. Agrup.
-          grupo.totalRegistrado = grupo.cantidadRegistrada;
+  // 🆕 Cantidades por conteo (para mostrar C1, C2, C3 en la tabla)
+  grupo.conteosPorLote = {
+    1: grupo.subLotes
+      .filter((s) => Number(s.conteo || 1) === 1)
+      .reduce((sum, s) => sum + (s.cantNueva || 0), 0),
+    2: grupo.subLotes
+      .filter((s) => Number(s.conteo || 1) === 2)
+      .reduce((sum, s) => sum + (s.cantNueva || 0), 0),
+    3: grupo.subLotes
+      .filter((s) => Number(s.conteo || 1) === 3)
+      .reduce((sum, s) => sum + (s.cantNueva || 0), 0),
+  };
 
-          const ubicUnicas = [
-            ...new Set(grupo.ubicacionesRegistradas.filter(Boolean)),
-          ];
-          // Ubic. Agrup. = todas las ubicaciones de todos los usuarios
-          grupo.ubicacionAgrupada =
-            ubicUnicas.length > 0 ? ubicUnicas.join('/') : '-';
+  // Total agrupado = último conteo > 0
+  const c1 = grupo.conteosPorLote[1];
+  const c2 = grupo.conteosPorLote[2];
+  const c3 = grupo.conteosPorLote[3];
+  grupo.totalRegistrado = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
 
-          // 🆕 Input Cant. / Ubicación = SOLO lo registrado por el usuario actual.
-          // Si el usuario no tiene registros propios en este grupo, el input queda
-          // vacío para que él escriba su cantidad/ubicación nueva.
-          let cantUsuarioActual = 0;
-          let ubicUsuarioActual = '';
-          let tieneRegistroPropio = false;
+  const ubicUnicas = [...new Set(grupo.ubicacionesRegistradas.filter(Boolean))];
+  grupo.ubicacionAgrupada = ubicUnicas.length > 0 ? ubicUnicas.join('/') : '-';
 
-          grupo.subLotes.forEach((sub) => {
-            const idSub = String(
-              sub.autorOriginal?.idEmpleado ?? sub.autorOriginal?.idusuario ?? ''
-            );
-            const userSub = String(
-              sub.autorOriginal?.usuarioRegistro ?? ''
-            ).toUpperCase();
+  let cantUsuarioActual = 0;
+  let ubicUsuarioActual = '';
+  let tieneRegistroPropio = false;
 
-            const esDelUsuario =
-              (userIdActual && idSub === userIdActual) ||
-              (usernameActual && userSub === usernameActual);
+  grupo.subLotes.forEach((sub) => {
+    const idSub = String(
+      sub.autorOriginal?.idEmpleado ?? sub.autorOriginal?.idusuario ?? ''
+    );
+    const userSub = String(
+      sub.autorOriginal?.usuarioRegistro ?? ''
+    ).toUpperCase();
 
-            if (esDelUsuario) {
-              tieneRegistroPropio = true;
-              cantUsuarioActual += sub.cantNueva || 0;
-              if (sub.ubicacion && !ubicUsuarioActual) {
-                ubicUsuarioActual = sub.ubicacion;
-              }
+    const esDelUsuario =
+      (userIdActual && idSub === userIdActual) ||
+      (usernameActual && userSub === usernameActual);
+
+    const esDelConteoActual = Number(sub.conteo || 1) === conteoActual;
+
+    if (esDelUsuario && esDelConteoActual) {
+      tieneRegistroPropio = true;
+      cantUsuarioActual += sub.cantNueva || 0;
+      if (sub.ubicacion && !ubicUsuarioActual) {
+        ubicUsuarioActual = sub.ubicacion;
+      }
+    }
+  });
+
+  grupo.tieneRegistroPropio = tieneRegistroPropio;
+
+  grupo.cantInput =
+    tieneRegistroPropio && cantUsuarioActual > 0
+      ? String(cantUsuarioActual)
+      : '';
+
+  grupo.ubicacionInput = tieneRegistroPropio ? ubicUsuarioActual : '';
+});
+        if (esSucursalConTabs) {
+          const orvit = [];
+          const qfAlmacen = [];
+
+          todosLosGrupos.forEach((loteObj) => {
+            const idSucursalReg = loteObj.idsucursal;
+            const nombreSucursalReg = String(loteObj.nombresucursal || '')
+              .toUpperCase()
+              .trim();
+
+            const esOrvit =
+              idSucursalReg === '67' || nombreSucursalReg.includes('ORVIT');
+            const esQfAlmacen =
+              idSucursalReg === '22' || nombreSucursalReg.includes('ALMACEN');
+
+            if (esOrvit) {
+              orvit.push(loteObj);
+            } else if (esQfAlmacen) {
+              qfAlmacen.push(loteObj);
+            } else {
+              if (idsucursal === 67) orvit.push(loteObj);
+              else qfAlmacen.push(loteObj);
             }
           });
 
-          grupo.tieneRegistroPropio = tieneRegistroPropio;
-
-          // Input Cant.: solo tu cantidad si tienes registro; si no, vacío.
-          grupo.cantInput =
-            tieneRegistroPropio && cantUsuarioActual > 0
-              ? String(cantUsuarioActual)
-              : '';
-
-          // Input Ubicación: tu ubicación si tienes registro; si no, vacío.
-          grupo.ubicacionInput = tieneRegistroPropio ? ubicUsuarioActual : '';
-        });
-
-        const orvit = [];
-        const qfAlmacen = [];
-
-        todosLosGrupos.forEach((loteObj) => {
-          const idSucursalReg = loteObj.idsucursal;
-          const nombreSucursalReg = String(loteObj.nombresucursal || '')
-            .toUpperCase()
-            .trim();
-
-          const esOrvit =
-            idSucursalReg === '67' || nombreSucursalReg.includes('ORVIT');
-          const esQfAlmacen =
-            idSucursalReg === '22' || nombreSucursalReg.includes('ALMACEN');
-
-          if (esOrvit) {
-            orvit.push(loteObj);
-          } else if (esQfAlmacen) {
-            qfAlmacen.push(loteObj);
-          } else {
-            if (idsucursal === 67) orvit.push(loteObj);
-            else qfAlmacen.push(loteObj);
-          }
-        });
-
-        setLotesOrvit(orvit);
-        setLotesQfAlmacen(qfAlmacen);
-        setLotes([...orvit, ...qfAlmacen]);
+          setLotesOrvit(orvit);
+          setLotesQfAlmacen(qfAlmacen);
+          setLotes([...orvit, ...qfAlmacen]);
+        } else {
+          setLotesUnicos(todosLosGrupos);
+          setLotesOrvit([]);
+          setLotesQfAlmacen([]);
+          setLotes(todosLosGrupos);
+        }
       } catch (error) {
         console.error('❌ [LOTES] Error en modo editar:', error);
         setLotes([]);
         setLotesOrvit([]);
         setLotesQfAlmacen([]);
+        setLotesUnicos([]);
       } finally {
         setLoadingLotes(false);
       }
@@ -542,9 +581,15 @@ export default function EditProductScreen({ route, navigation: navigationProp })
       }
 
       setLotes(agrupados);
+      if (!esSucursalConTabs) {
+        setLotesUnicos(agrupados);
+      }
     } catch (error) {
       console.error('❌ [LOTES] Error:', error);
       setLotes([]);
+      if (!esSucursalConTabs) {
+        setLotesUnicos([]);
+      }
     } finally {
       setLoadingLotes(false);
     }
@@ -564,13 +609,17 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         const idSucursalDestinoScan = Number(
           productoData.idsucursal_destino || 0
         );
-        if (idSucursalDestinoScan === 22) {
-          setTabActivo('QF_ALMACEN');
-        } else if (idSucursalDestinoScan === 67) {
-          setTabActivo('ORVIT');
-        } else {
-          if (user?.sucursalId === 22) setTabActivo('QF_ALMACEN');
-          else setTabActivo('ORVIT');
+
+        if (esSucursalConTabs) {
+          if (idSucursalDestinoScan === SUCURSAL_QF_ALMACEN) {
+            setTabActivo('QF_ALMACEN');
+          } else if (idSucursalDestinoScan === SUCURSAL_ORVIT) {
+            setTabActivo('ORVIT');
+          } else {
+            setTabActivo(
+              sucursalUsuario === SUCURSAL_QF_ALMACEN ? 'QF_ALMACEN' : 'ORVIT'
+            );
+          }
         }
 
         setProduct({
@@ -697,8 +746,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     }
   };
 
-  // 🆕 Actualiza el tab activo para que el input refleje el cambio en modo edición
-  // y también en modo scanner. Mantiene `lotes` sincronizado por compatibilidad.
   const handleCantidadChange = (text, keyOrGroupKey) => {
     const updater = (prev) =>
       prev.map((l) =>
@@ -707,12 +754,12 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           : l
       );
 
-    if (tabActivo === 'ORVIT') {
-      setLotesOrvit(updater);
+    if (esSucursalConTabs) {
+      if (tabActivo === 'ORVIT') setLotesOrvit(updater);
+      else setLotesQfAlmacen(updater);
     } else {
-      setLotesQfAlmacen(updater);
+      setLotesUnicos(updater);
     }
-
     setLotes(updater);
   };
 
@@ -724,12 +771,12 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           : l
       );
 
-    if (tabActivo === 'ORVIT') {
-      setLotesOrvit(updater);
+    if (esSucursalConTabs) {
+      if (tabActivo === 'ORVIT') setLotesOrvit(updater);
+      else setLotesQfAlmacen(updater);
     } else {
-      setLotesQfAlmacen(updater);
+      setLotesUnicos(updater);
     }
-
     setLotes(updater);
   };
 
@@ -750,18 +797,16 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           tipo: route.params?.tipoInventario || 'PARCIAL',
           idsucursal_inventario: String(user?.sucursalId || ''),
           nombre_sucursal_inventario: user?.sucursalNombre || '',
+          conteo_actual: conteoActual,
         }
       : undefined);
 
   const handleSave = async () => {
-    const lotesAGuardar =
-      fromScanner && !modoEditarReal
-        ? tabActivo === 'ORVIT'
-          ? lotesOrvit
-          : lotesQfAlmacen
-        : tabActivo === 'ORVIT'
+    const lotesAGuardar = esSucursalConTabs
+      ? tabActivo === 'ORVIT'
         ? lotesOrvit
-        : lotesQfAlmacen;
+        : lotesQfAlmacen
+      : lotesUnicos;
 
     if (!lotesAGuardar || lotesAGuardar.length === 0) {
       Alert.alert('Atención', 'No hay lotes para registrar');
@@ -773,7 +818,18 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     const errores = [];
 
     let idAperturaParaEnviar = idaperturainventario;
-    const sucursalDelTab = tabActivo === 'ORVIT' ? 67 : 22;
+
+    const sucursalDelTab = esSucursalConTabs
+      ? tabActivo === 'ORVIT'
+        ? SUCURSAL_ORVIT
+        : SUCURSAL_QF_ALMACEN
+      : Number(user?.sucursalId || 0);
+
+    const nombreSucursalDestino = esSucursalConTabs
+      ? tabActivo === 'ORVIT'
+        ? 'ALMACEN ORVIT'
+        : 'QF ALMACEN'
+      : user?.sucursalNombre || '';
 
     if (sucursalDelTab !== Number(user?.sucursalId)) {
       try {
@@ -820,10 +876,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           return;
         }
       } catch (e) {
-        Alert.alert(
-          'Error',
-          'No se pudo verificar el inventario de la sucursal destino.'
-        );
+        Alert.alert('Error', 'No se pudo verificar el inventario de la sucursal destino.');
         setSaving(false);
         return;
       }
@@ -839,37 +892,31 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           const tieneCantidad =
             cantInputStr !== '' && !isNaN(parseFloat(cantInputStr));
 
-          // Si el usuario no escribió nada y no tenía registro propio, no hace nada
           if (!tieneCantidad && !lote.tieneRegistroPropio) {
             continue;
           }
 
-          // IDs a eliminar: solo los del usuario actual (o del autor original si admin)
+          // 🆕 Solo eliminar filas del MISMO conteo y del usuario actual
           let idsAEliminar = [];
 
-          const idsDelUsuario = (lote.subLotes || [])
+          const idsDelUsuarioMismoConteo = (lote.subLotes || [])
             .filter((sub) => {
+              const conteoSub = Number(sub.conteo || 1);
               const idSub = String(
                 sub.autorOriginal?.idEmpleado ?? sub.autorOriginal?.idusuario ?? ''
               );
               const userSub = String(
                 sub.autorOriginal?.usuarioRegistro ?? ''
               ).toUpperCase();
-              return (
+              const esDelUsuario =
                 (userIdActual && idSub === userIdActual) ||
-                (usernameActual && userSub === usernameActual)
-              );
+                (usernameActual && userSub === usernameActual);
+              return esDelUsuario && conteoSub === conteoActual;
             })
             .map((sub) => sub.idTomaInventario)
             .filter(Boolean);
 
-          if (idsDelUsuario.length > 0) {
-            idsAEliminar = idsDelUsuario;
-          } else if (esAdmin && !lote.tieneRegistroPropio) {
-            // Admin corrigiendo un grupo sin registros propios:
-            // elimina los del autor original solo si va a reinsertar
-            idsAEliminar = (lote.idsTomaInventario || []).filter(Boolean);
-          }
+          idsAEliminar = idsDelUsuarioMismoConteo;
 
           for (const id of idsAEliminar) {
             try {
@@ -899,27 +946,24 @@ export default function EditProductScreen({ route, navigation: navigationProp })
             nombresucursal: lote.nombresucursal || product.nombresucursal,
             idsucursal: sucursalDelTab,
             idsucursal_destino: sucursalDelTab,
-            sucursal_destino:
-              tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'QF ALMACEN',
+            sucursal_destino: nombreSucursalDestino,
             ubicacion: ubicacionLote,
             cant_Nueva: cantNueva,
           };
 
-          // Insertar SIEMPRE con el usuario logueado: así la cantidad queda
-          // registrada a nombre del usuario actual (no del autor original).
+          console.log('🔍 [Edit → API] enviando conteoActual =', conteoActual);
+
           const res = await insertTomaInventario(
             payload,
             user,
-            idAperturaParaEnviar
+            idAperturaParaEnviar,
+            conteoActual
           );
 
           const isSuccess = res?.Success === 1 || res?.success === true;
           const mensaje = res?.Message || res?.message || 'Error';
 
-          if (
-            !isSuccess &&
-            !mensaje.includes('Ya existe el código de barras')
-          ) {
+          if (!isSuccess && !mensaje.includes('Ya existe el código de barras')) {
             exitoTotal = false;
             errores.push(`Lote ${lote.numeroLote}: ${mensaje}`);
           }
@@ -949,25 +993,24 @@ export default function EditProductScreen({ route, navigation: navigationProp })
             nombresucursal: lote.nombresucursal || product.nombresucursal,
             idsucursal: sucursalDelTab,
             idsucursal_destino: sucursalDelTab,
-            sucursal_destino:
-              tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'QF ALMACEN',
+            sucursal_destino: nombreSucursalDestino,
             ubicacion: ubicacionLote,
             cant_Nueva: cantNueva,
           };
 
+          console.log('🔍 [Edit → API] enviando conteoActual =', conteoActual);
+
           const res = await insertTomaInventario(
             payload,
             user,
-            idAperturaParaEnviar
+            idAperturaParaEnviar,
+            conteoActual
           );
 
           const isSuccess = res?.Success === 1 || res?.success === true;
           const mensaje = res?.Message || res?.message || 'Error';
 
-          if (
-            !isSuccess &&
-            !mensaje.includes('Ya existe el código de barras')
-          ) {
+          if (!isSuccess && !mensaje.includes('Ya existe el código de barras')) {
             exitoTotal = false;
             errores.push(`Lote ${lote.numeroLote}: ${mensaje}`);
           }
@@ -975,7 +1018,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
       }
 
       if (exitoTotal) {
-        Alert.alert('✅ Éxito', 'Producto(s) registrado(s) correctamente');
+        Alert.alert('✅ Éxito', `Producto(s) registrado(s) correctamente en el conteo ${conteoActual}`);
         navigation.navigate('Inventory', {
           user,
           actualizarLista: true,
@@ -996,7 +1039,11 @@ export default function EditProductScreen({ route, navigation: navigationProp })
   };
 
   const handleCancel = () => {
-    const lotesAGuardar = tabActivo === 'ORVIT' ? lotesOrvit : lotesQfAlmacen;
+    const lotesAGuardar = esSucursalConTabs
+      ? tabActivo === 'ORVIT'
+        ? lotesOrvit
+        : lotesQfAlmacen
+      : lotesUnicos;
 
     if (esObligatorio && lotesAGuardar.length > 0) {
       Alert.alert('Atención', 'Debe guardar la cantidad antes de salir');
@@ -1032,7 +1079,11 @@ export default function EditProductScreen({ route, navigation: navigationProp })
 
   let lotesAMostrar = lotes;
   if (fromScanner || modoEditarReal) {
-    lotesAMostrar = tabActivo === 'ORVIT' ? lotesOrvit : lotesQfAlmacen;
+    if (esSucursalConTabs) {
+      lotesAMostrar = tabActivo === 'ORVIT' ? lotesOrvit : lotesQfAlmacen;
+    } else {
+      lotesAMostrar = lotesUnicos;
+    }
   }
 
   const esLoteEscaneado = (lote) => {
@@ -1095,46 +1146,37 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     );
   }
 
-  const isTabLoading =
-    tabActivo === 'ORVIT' ? loadingTabOrvit : loadingTabQf;
+  const isTabLoading = esSucursalConTabs
+    ? tabActivo === 'ORVIT'
+      ? loadingTabOrvit
+      : loadingTabQf
+    : loadingTabUnico;
 
   return (
     <ScrollView ref={scrollViewRef} style={styles.container}>
       <Text style={styles.title}>
         {modoEditarReal
-          ? '✏️ Editar Producto'
+          ? `✏️ Editar Producto (Conteo ${conteoActual})`
           : fromScanner
-          ? '📷 Nuevo Producto Escaneado'
+          ? `📷 Nuevo Producto (Conteo ${conteoActual})`
           : isNew
-          ? '📝 Nuevo Producto'
-          : '✏️ Editar Producto'}
+          ? `📝 Nuevo Producto (Conteo ${conteoActual})`
+          : `✏️ Editar Producto (Conteo ${conteoActual})`}
       </Text>
 
       <View style={styles.badgeContainer}>
-        <Text style={styles.badgeText}>📷 Código: {product.codigobarra}</Text>
+        <Text style={styles.badgeText}>📷 Código: {product.codigobarra} · 🔁 Conteo {conteoActual}</Text>
       </View>
 
       <View style={styles.card}>
         <Text style={styles.label}>🆔 ID Producto</Text>
-        <TextInput
-          style={[styles.input, styles.disabledInput]}
-          value={product.idProducto}
-          editable={false}
-        />
+        <TextInput style={[styles.input, styles.disabledInput]} value={product.idProducto} editable={false} />
 
         <Text style={styles.label}>📝 Sucursal Origen</Text>
-        <TextInput
-          style={[styles.input, styles.disabledInput]}
-          value={product.nombresucursal}
-          editable={false}
-        />
+        <TextInput style={[styles.input, styles.disabledInput]} value={product.nombresucursal} editable={false} />
 
         <Text style={styles.label}>🚚 Sucursal Destino</Text>
-        <TextInput
-          style={[styles.input, styles.disabledInput]}
-          value={product.sucursal_destino}
-          editable={false}
-        />
+        <TextInput style={[styles.input, styles.disabledInput]} value={product.sucursal_destino} editable={false} />
 
         <Text style={styles.label}>📝 Descripción *</Text>
         <TextInput
@@ -1145,26 +1187,16 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           numberOfLines={3}
         />
 
-        <Text style={styles.label}>
-          🔢 Número de Lote (del producto escaneado)
-        </Text>
-        <TextInput
-          style={[styles.input, styles.disabledInput]}
-          value={product.numLote}
-          editable={false}
-        />
+        <Text style={styles.label}>🔢 Número de Lote (del producto escaneado)</Text>
+        <TextInput style={[styles.input, styles.disabledInput]} value={product.numLote} editable={false} />
 
-        <Text style={styles.sectionTitle}>
-          📅 Información adicional (opcional)
-        </Text>
+        <Text style={styles.sectionTitle}>📅 Información adicional (opcional)</Text>
 
         <Text style={styles.label}>🏭 Fecha de Fabricación</Text>
         <TextInput
           style={styles.input}
           value={product.fechaFabricacion}
-          onChangeText={(text) =>
-            setProduct({ ...product, fechaFabricacion: text })
-          }
+          onChangeText={(text) => setProduct({ ...product, fechaFabricacion: text })}
           placeholder="YYYY-MM-DD"
         />
 
@@ -1172,9 +1204,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         <TextInput
           style={styles.input}
           value={product.fechaValidez}
-          onChangeText={(text) =>
-            setProduct({ ...product, fechaValidez: text })
-          }
+          onChangeText={(text) => setProduct({ ...product, fechaValidez: text })}
           placeholder="YYYY-MM-DD"
         />
 
@@ -1182,64 +1212,30 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         <TextInput
           style={styles.input}
           value={product.fechaRecepcion}
-          onChangeText={(text) =>
-            setProduct({ ...product, fechaRecepcion: text })
-          }
+          onChangeText={(text) => setProduct({ ...product, fechaRecepcion: text })}
           placeholder="YYYY-MM-DD"
         />
       </View>
 
       <View ref={tableCardRef} style={styles.tableCard}>
-        <Text style={styles.tableTitle}>📦 Lotes del Producto</Text>
+        <Text style={styles.tableTitle}>📦 Lotes del Producto (Conteo {conteoActual})</Text>
 
-        {(fromScanner || modoEditarReal) && (
-          <View
-            style={{
-              flexDirection: 'row',
-              backgroundColor: '#e0e0e0',
-              borderRadius: 8,
-              overflow: 'hidden',
-              marginBottom: 12,
-            }}
-          >
+        {(fromScanner || modoEditarReal) && esSucursalConTabs && (
+          <View style={{ flexDirection: 'row', backgroundColor: '#e0e0e0', borderRadius: 8, overflow: 'hidden', marginBottom: 12 }}>
             <TouchableOpacity
-              style={{
-                flex: 1,
-                paddingVertical: 10,
-                alignItems: 'center',
-                backgroundColor:
-                  tabActivo === 'ORVIT' ? '#3498db' : 'transparent',
-              }}
+              style={{ flex: 1, paddingVertical: 10, alignItems: 'center', backgroundColor: tabActivo === 'ORVIT' ? '#3498db' : 'transparent' }}
               onPress={() => handleTabChange('ORVIT')}
             >
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: 'bold',
-                  color: tabActivo === 'ORVIT' ? '#fff' : '#7f8c8d',
-                }}
-              >
+              <Text style={{ fontSize: 12, fontWeight: 'bold', color: tabActivo === 'ORVIT' ? '#fff' : '#7f8c8d' }}>
                 🏬 ORVIT ({lotesOrvit.length})
               </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={{
-                flex: 1,
-                paddingVertical: 10,
-                alignItems: 'center',
-                backgroundColor:
-                  tabActivo === 'QF_ALMACEN' ? '#3498db' : 'transparent',
-              }}
+              style={{ flex: 1, paddingVertical: 10, alignItems: 'center', backgroundColor: tabActivo === 'QF_ALMACEN' ? '#3498db' : 'transparent' }}
               onPress={() => handleTabChange('QF_ALMACEN')}
             >
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: 'bold',
-                  color: tabActivo === 'QF_ALMACEN' ? '#fff' : '#7f8c8d',
-                }}
-              >
+              <Text style={{ fontSize: 12, fontWeight: 'bold', color: tabActivo === 'QF_ALMACEN' ? '#fff' : '#7f8c8d' }}>
                 🏬 QF ALMACEN ({lotesQfAlmacen.length})
               </Text>
             </TouchableOpacity>
@@ -1248,74 +1244,41 @@ export default function EditProductScreen({ route, navigation: navigationProp })
 
         <View style={styles.filterContainer}>
           <TouchableOpacity
-            style={[
-              styles.filterTab,
-              filtroCantidad === 'CON_CANTIDAD' && styles.filterTabActive,
-            ]}
+            style={[styles.filterTab, filtroCantidad === 'CON_CANTIDAD' && styles.filterTabActive]}
             onPress={() => setFiltroCantidad('CON_CANTIDAD')}
           >
-            <Text
-              style={[
-                styles.filterTabText,
-                filtroCantidad === 'CON_CANTIDAD' &&
-                  styles.filterTabTextActive,
-              ]}
-            >
-              Con cantidad
-            </Text>
+            <Text style={[styles.filterTabText, filtroCantidad === 'CON_CANTIDAD' && styles.filterTabTextActive]}>Con cantidad</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[
-              styles.filterTab,
-              filtroCantidad === 'SIN_CANTIDAD' && styles.filterTabActive,
-            ]}
+            style={[styles.filterTab, filtroCantidad === 'SIN_CANTIDAD' && styles.filterTabActive]}
             onPress={() => setFiltroCantidad('SIN_CANTIDAD')}
           >
-            <Text
-              style={[
-                styles.filterTabText,
-                filtroCantidad === 'SIN_CANTIDAD' &&
-                  styles.filterTabTextActive,
-              ]}
-            >
-              Sin Cantidad
-            </Text>
+            <Text style={[styles.filterTabText, filtroCantidad === 'SIN_CANTIDAD' && styles.filterTabTextActive]}>Sin Cantidad</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[
-              styles.filterTab,
-              filtroCantidad === 'TODOS' && styles.filterTabActive,
-            ]}
+            style={[styles.filterTab, filtroCantidad === 'TODOS' && styles.filterTabActive]}
             onPress={() => setFiltroCantidad('TODOS')}
           >
-            <Text
-              style={[
-                styles.filterTabText,
-                filtroCantidad === 'TODOS' && styles.filterTabTextActive,
-              ]}
-            >
-              Todos
-            </Text>
+            <Text style={[styles.filterTabText, filtroCantidad === 'TODOS' && styles.filterTabTextActive]}>Todos</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Header: Lote | Cant. | Ubicación | Cant. Agrup. | Ubic. Agrup. */}
         <View style={styles.tableHeader}>
-          <Text style={[styles.headerCell, styles.colLote]}>Lote</Text>
-          <Text style={[styles.headerCell, styles.colCantidad]}>Cant.</Text>
-          <Text style={[styles.headerCell, styles.colUbicacion]}>Ubicación</Text>
-          <Text style={[styles.headerCell, styles.colNoEdit]}>Cant. Agrup.</Text>
-          <Text style={[styles.headerCell, styles.colNoEdit]}>Ubic. Agrup.</Text>
-        </View>
+  <Text style={[styles.headerCell, styles.colLote]}>Lote</Text>
+  <Text style={[styles.headerCell, styles.colCantidad]}>Cant.</Text>
+  <Text style={[styles.headerCell, styles.colUbicacion]}>Ubicación</Text>
+  <Text style={[styles.headerCell, styles.colNoEdit]}>C1</Text>
+  <Text style={[styles.headerCell, styles.colNoEdit]}>C2</Text>
+  <Text style={[styles.headerCell, styles.colNoEdit]}>C3</Text>
+  <Text style={[styles.headerCell, styles.colNoEdit]}>Ubic. Agrup.</Text>
+</View>
 
         {loadingLotes || isTabLoading ? (
           <View style={styles.emptyTable}>
             <ActivityIndicator size="small" color="#3498db" />
-            <Text style={[styles.emptyTableText, { marginTop: 8 }]}>
-              Cargando lotes...
-            </Text>
+            <Text style={[styles.emptyTableText, { marginTop: 8 }]}>Cargando lotes...</Text>
           </View>
         ) : lotesFiltrados.length === 0 ? (
           <View style={styles.emptyTable}>
@@ -1332,16 +1295,9 @@ export default function EditProductScreen({ route, navigation: navigationProp })
             {lotesAMostrar.length === 0 && (
               <TouchableOpacity
                 style={styles.volverButton}
-                onPress={() =>
-                  navigation.navigate('Inventory', {
-                    user,
-                    inventarioActivo: invActivoParaVolver,
-                  })
-                }
+                onPress={() => navigation.navigate('Inventory', { user, inventarioActivo: invActivoParaVolver })}
               >
-                <Text style={styles.volverButtonText}>
-                  ← Volver al inventario
-                </Text>
+                <Text style={styles.volverButtonText}>← Volver al inventario</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -1355,16 +1311,12 @@ export default function EditProductScreen({ route, navigation: navigationProp })
                 ? lote.totalRegistrado
                 : 0;
 
-            // 🆕 Ubic. Agrup. = SIEMPRE la agrupada (todas las ubicaciones),
-            // sin fallback al input del usuario.
             const ubicAgrupada = lote.ubicacionAgrupada || '-';
 
             return (
               <View
                 key={rowKey}
-                ref={(ref) => {
-                  loteRowRefs.current[rowKey] = ref;
-                }}
+                ref={(ref) => { loteRowRefs.current[rowKey] = ref; }}
                 style={[
                   styles.tableRow,
                   index % 2 === 1 && styles.tableRowAlt,
@@ -1372,31 +1324,19 @@ export default function EditProductScreen({ route, navigation: navigationProp })
                 ]}
               >
                 <View style={styles.colLote}>
-                  <Text
-                    style={[
-                      styles.loteText,
-                      esElLoteEscaneado && { color: '#155724' },
-                    ]}
-                  >
+                  <Text style={[styles.loteText, esElLoteEscaneado && { color: '#155724' }]}>
                     {lote.numeroLote}
                   </Text>
                   {formatFechaValidez(lote.fechaValidez) ? (
-                    <Text style={styles.vencimientoText}>
-                      📅 {formatFechaValidez(lote.fechaValidez)}
-                    </Text>
+                    <Text style={styles.vencimientoText}>📅 {formatFechaValidez(lote.fechaValidez)}</Text>
                   ) : null}
                 </View>
 
                 <View style={styles.colCantidad}>
                   <TextInput
-                    style={[
-                      styles.ajustarInput,
-                      esElLoteEscaneado && styles.ajustarInputHighlight,
-                    ]}
+                    style={[styles.ajustarInput, esElLoteEscaneado && styles.ajustarInputHighlight]}
                     value={lote.cantInput}
-                    onChangeText={(text) =>
-                      handleCantidadChange(text, lote.key || lote.groupKey)
-                    }
+                    onChangeText={(text) => handleCantidadChange(text, lote.key || lote.groupKey)}
                     placeholder="0"
                     placeholderTextColor="#bbb"
                     keyboardType="numeric"
@@ -1407,25 +1347,35 @@ export default function EditProductScreen({ route, navigation: navigationProp })
                   <TextInput
                     style={styles.ubicacionInputLote}
                     value={lote.ubicacionInput}
-                    onChangeText={(text) =>
-                      handleUbicacionChange(text, lote.key || lote.groupKey)
-                    }
+                    onChangeText={(text) => handleUbicacionChange(text, lote.key || lote.groupKey)}
                     placeholder="-"
                     placeholderTextColor="#bbb"
                   />
                 </View>
 
-                <View style={styles.colNoEdit}>
-                  <Text style={[styles.noEditText, styles.totalText]}>
-                    {cantAgrupada}
-                  </Text>
-                </View>
+          <View style={styles.colNoEdit}>
+  <Text style={[styles.noEditText, styles.totalText]}>
+    {lote.conteosPorLote?.[1] || 0}
+  </Text>
+</View>
 
-                <View style={styles.colNoEdit}>
-                  <Text style={styles.noEditText}>
-                    {ubicAgrupada}
-                  </Text>
-                </View>
+<View style={styles.colNoEdit}>
+  <Text style={[styles.noEditText, styles.totalText]}>
+    {lote.conteosPorLote?.[2] || 0}
+  </Text>
+</View>
+
+<View style={styles.colNoEdit}>
+  <Text style={[styles.noEditText, styles.totalText]}>
+    {lote.conteosPorLote?.[3] || 0}
+  </Text>
+</View>
+
+<View style={styles.colNoEdit}>
+  <Text style={styles.noEditText}>
+    {ubicAgrupada}
+  </Text>
+</View>
               </View>
             );
           })
@@ -1434,28 +1384,20 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         {!loadingLotes && lotesAMostrar.length > 0 && (
           <View style={styles.resumenContainer}>
             <Text style={styles.resumenText}>
-              Total: {lotesAMostrar.length} lote(s) · Mostrando:{' '}
-              {lotesFiltrados.length}
+              Total: {lotesAMostrar.length} lote(s) · Mostrando: {lotesFiltrados.length}
             </Text>
           </View>
         )}
       </View>
 
       <View style={styles.buttonRow}>
-        <TouchableOpacity
-          style={[styles.button, styles.cancelButton]}
-          onPress={handleCancel}
-        >
+        <TouchableOpacity style={[styles.button, styles.cancelButton]} onPress={handleCancel}>
           <Text style={styles.buttonText}>Cancelar</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity
-          style={[styles.button, styles.saveButton]}
-          onPress={handleSave}
-          disabled={saving}
-        >
+        <TouchableOpacity style={[styles.button, styles.saveButton]} onPress={handleSave} disabled={saving}>
           <Text style={styles.buttonText}>
-            {saving ? 'Guardando...' : '💾 Guardar'}
+            {saving ? 'Guardando...' : `💾 Guardar (Conteo ${conteoActual})`}
           </Text>
         </TouchableOpacity>
       </View>
@@ -1469,230 +1411,46 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#f5f5f5', padding: 15 },
   centerContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   loadingText: { marginTop: 10, color: '#7f8c8d' },
-  title: {
-    fontSize: 22,
-    fontWeight: 'bold',
-    marginBottom: 15,
-    color: '#2c3e50',
-    textAlign: 'center',
-  },
-  badgeContainer: {
-    backgroundColor: '#34495e',
-    padding: 10,
-    borderRadius: 8,
-    marginBottom: 15,
-    alignItems: 'center',
-  },
+  title: { fontSize: 22, fontWeight: 'bold', marginBottom: 15, color: '#2c3e50', textAlign: 'center' },
+  badgeContainer: { backgroundColor: '#34495e', padding: 10, borderRadius: 8, marginBottom: 15, alignItems: 'center' },
   badgeText: { color: '#fff', fontSize: 14, fontWeight: 'bold' },
-  card: {
-    backgroundColor: '#fff',
-    borderRadius: 10,
-    padding: 15,
-    marginBottom: 20,
-    elevation: 2,
-  },
-  label: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#2c3e50',
-    marginTop: 10,
-    marginBottom: 5,
-  },
+  card: { backgroundColor: '#fff', borderRadius: 10, padding: 15, marginBottom: 20, elevation: 2 },
+  label: { fontSize: 14, fontWeight: 'bold', color: '#2c3e50', marginTop: 10, marginBottom: 5 },
   requiredLabel: { color: '#e74c3c' },
-  sectionTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#2c3e50',
-    marginTop: 20,
-    marginBottom: 10,
-    paddingBottom: 5,
-    borderBottomWidth: 1,
-    borderBottomColor: '#ddd',
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 8,
-    padding: 12,
-    fontSize: 16,
-    backgroundColor: '#fff',
-  },
+  sectionTitle: { fontSize: 16, fontWeight: 'bold', color: '#2c3e50', marginTop: 20, marginBottom: 10, paddingBottom: 5, borderBottomWidth: 1, borderBottomColor: '#ddd' },
+  input: { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, padding: 12, fontSize: 16, backgroundColor: '#fff' },
   disabledInput: { backgroundColor: '#f5f5f5', color: '#999' },
   textArea: { height: 80, textAlignVertical: 'top' },
-  tableCard: {
-    backgroundColor: '#fff',
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 20,
-    elevation: 2,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  tableTitle: {
-    fontSize: 15,
-    fontWeight: 'bold',
-    color: '#2c3e50',
-    marginBottom: 10,
-    paddingBottom: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#eee',
-  },
-  filterContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#f1f5f9',
-    borderRadius: 8,
-    padding: 3,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  filterTab: {
-    flex: 1,
-    paddingVertical: 7,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 6,
-  },
+  tableCard: { backgroundColor: '#fff', borderRadius: 10, padding: 12, marginBottom: 20, elevation: 2, borderWidth: 1, borderColor: '#e2e8f0' },
+  tableTitle: { fontSize: 15, fontWeight: 'bold', color: '#2c3e50', marginBottom: 10, paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: '#eee' },
+  filterContainer: { flexDirection: 'row', backgroundColor: '#f1f5f9', borderRadius: 8, padding: 3, marginBottom: 12, borderWidth: 1, borderColor: '#e2e8f0' },
+  filterTab: { flex: 1, paddingVertical: 7, alignItems: 'center', justifyContent: 'center', borderRadius: 6 },
   filterTabActive: { backgroundColor: '#3498db', elevation: 1 },
-  filterTabText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#64748b',
-    textAlign: 'center',
-  },
+  filterTabText: { fontSize: 12, fontWeight: '600', color: '#64748b', textAlign: 'center' },
   filterTabTextActive: { color: '#fff', fontWeight: 'bold' },
-  tableHeader: {
-    flexDirection: 'row',
-    backgroundColor: '#2c3e50',
-    borderRadius: 6,
-    paddingVertical: 8,
-    paddingHorizontal: 6,
-    alignItems: 'center',
-  },
-  headerCell: {
-    color: '#fff',
-    fontWeight: 'bold',
-    fontSize: 11,
-    textAlign: 'center',
-  },
-  tableRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
+  tableHeader: { flexDirection: 'row', backgroundColor: '#2c3e50', borderRadius: 6, paddingVertical: 8, paddingHorizontal: 6, alignItems: 'center' },
+  headerCell: { color: '#fff', fontWeight: 'bold', fontSize: 11, textAlign: 'center' },
+  tableRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 6, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
   tableRowAlt: { backgroundColor: '#f8fafc' },
-  tableRowHighlight: {
-    backgroundColor: '#d4edda',
-    borderLeftWidth: 4,
-    borderLeftColor: '#28a745',
-  },
+  tableRowHighlight: { backgroundColor: '#d4edda', borderLeftWidth: 4, borderLeftColor: '#28a745' },
   colLote: { flex: 1.3, paddingRight: 6, justifyContent: 'center' },
-  colCantidad: {
-    flex: 0.9,
-    paddingHorizontal: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  colNoEdit: {
-    flex: 0.9,
-    paddingHorizontal: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  noEditText: {
-    fontSize: 11,
-    fontWeight: 'bold',
-    color: '#2c3e50',
-    textAlign: 'center',
-    backgroundColor: '#ecf0f1',
-    paddingVertical: 5,
-    paddingHorizontal: 4,
-    borderRadius: 6,
-    width: '100%',
-  },
-  totalText: {
-    color: '#27ae60',
-    backgroundColor: '#e8f5e9',
-  },
-  colUbicacion: {
-    flex: 1.2,
-    paddingLeft: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  loteText: {
-    fontSize: 11,
-    fontWeight: 'bold',
-    color: '#334155',
-    flexWrap: 'wrap',
-  },
-  vencimientoText: {
-    fontSize: 9,
-    color: '#64748b',
-    marginTop: 2,
-    fontWeight: '500',
-  },
-  ajustarInput: {
-    borderWidth: 1.5,
-    borderColor: '#27ae60',
-    borderRadius: 6,
-    paddingVertical: 5,
-    paddingHorizontal: 4,
-    fontSize: 13,
-    fontWeight: 'bold',
-    textAlign: 'center',
-    backgroundColor: '#fff',
-    width: '100%',
-    color: '#27ae60',
-  },
-  ajustarInputHighlight: {
-    borderColor: '#155724',
-    backgroundColor: '#e8f5e9',
-  },
-  ubicacionInputLote: {
-    borderWidth: 1.5,
-    borderColor: '#3498db',
-    borderRadius: 6,
-    paddingVertical: 5,
-    paddingHorizontal: 4,
-    fontSize: 12,
-    textAlign: 'center',
-    backgroundColor: '#fff',
-    width: '100%',
-    color: '#2c3e50',
-  },
+  colCantidad: { flex: 0.9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
+  colNoEdit: { flex: 0.9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
+  noEditText: { fontSize: 11, fontWeight: 'bold', color: '#2c3e50', textAlign: 'center', backgroundColor: '#ecf0f1', paddingVertical: 5, paddingHorizontal: 4, borderRadius: 6, width: '100%' },
+  totalText: { color: '#27ae60', backgroundColor: '#e8f5e9' },
+  colUbicacion: { flex: 1.2, paddingLeft: 4, alignItems: 'center', justifyContent: 'center' },
+  loteText: { fontSize: 11, fontWeight: 'bold', color: '#334155', flexWrap: 'wrap' },
+  vencimientoText: { fontSize: 9, color: '#64748b', marginTop: 2, fontWeight: '500' },
+  ajustarInput: { borderWidth: 1.5, borderColor: '#27ae60', borderRadius: 6, paddingVertical: 5, paddingHorizontal: 4, fontSize: 13, fontWeight: 'bold', textAlign: 'center', backgroundColor: '#fff', width: '100%', color: '#27ae60' },
+  ajustarInputHighlight: { borderColor: '#155724', backgroundColor: '#e8f5e9' },
+  ubicacionInputLote: { borderWidth: 1.5, borderColor: '#3498db', borderRadius: 6, paddingVertical: 5, paddingHorizontal: 4, fontSize: 12, textAlign: 'center', backgroundColor: '#fff', width: '100%', color: '#2c3e50' },
   emptyTable: { padding: 20, alignItems: 'center' },
-  emptyTableText: {
-    color: '#94a3b8',
-    fontSize: 13,
-    fontStyle: 'italic',
-    textAlign: 'center',
-  },
-  volverButton: {
-    marginTop: 15,
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-    backgroundColor: '#95a5a6',
-    borderRadius: 8,
-  },
+  emptyTableText: { color: '#94a3b8', fontSize: 13, fontStyle: 'italic', textAlign: 'center' },
+  volverButton: { marginTop: 15, paddingVertical: 10, paddingHorizontal: 20, backgroundColor: '#95a5a6', borderRadius: 8 },
   volverButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
-  resumenContainer: {
-    marginTop: 10,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#eee',
-    alignItems: 'center',
-  },
+  resumenContainer: { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#eee', alignItems: 'center' },
   resumenText: { fontSize: 11, color: '#64748b', fontWeight: '600' },
-  buttonRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 10,
-    marginBottom: 30,
-  },
+  buttonRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 10, marginBottom: 30 },
   button: { flex: 1, padding: 15, borderRadius: 10, alignItems: 'center' },
   saveButton: { backgroundColor: '#27ae60' },
   cancelButton: { backgroundColor: '#95a5a6' },
