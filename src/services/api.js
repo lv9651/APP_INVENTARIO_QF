@@ -2,7 +2,7 @@ import { createWebModule } from "expo-modules-core";
 import * as FileSystem from 'expo-file-system';
 import { consolidarLotesDrogueria } from '../utils/drogueriaLotes';
 
-const API_BASE_URL = 'http://192.168.101.16:5236'; // PRUEBAS
+const API_BASE_URL = 'http://192.168.100.113:5236'; // PRUEBAS
 //const API_BASE_URL = 'http://apiqfventas.qf.com.pe'; // PRODUCCION
 export const login = async (username, password) => {
   try {
@@ -445,6 +445,8 @@ export const insertTomaInventario = async (productData, user,idaperturainventari
       Cant_nueva: productData.cant_Nueva || 0,
       idaperturainventario: idaperturainventario  ,
       conteo_actual: conteoActual,
+     idtipoalmacen: productData.idtipoalmacen?.toString() ?? null,
+      
     };
     
     console.log('📤 Enviando datos:', JSON.stringify(bodyData, null, 2));

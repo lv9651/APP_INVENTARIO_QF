@@ -93,6 +93,7 @@ const agruparLotesGeneral = (
       key: `${item.idproductolote || idx}`,
       idproductolote: item.idproductolote,
       idalmacensucursal: item.idalmacensucursal,
+       idalmacen: item.idalmacen,
       numeroLote: numLote,
       fechaRecepcion: fRecepcionRaw,
       fechaValidez: fValidezRaw,
@@ -435,6 +436,10 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           ) || ''
         ).trim();
 
+          const idAlmacenReg = String(
+    pick(reg, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen') || ''
+  ).trim();
+
         const autorOriginal = {
           idEmpleado: pick(reg, 'IdEmpleado', 'idEmpleado', 'idempleado') || null,
           usuarioRegistro:
@@ -469,6 +474,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
             fechaRecepcion: fechaRecepRaw || null,
             cantidadExistencial: 0,
             idsucursal: idSucursalReg,
+             idalmacen: idAlmacenReg ? Number(idAlmacenReg) : null, 
             nombresucursal:
               pick(reg, 'nombresucursal', 'nombresucursal_logueado') || '',
             cantInput: '',
@@ -857,7 +863,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           sucursal_destino: nombreSucursalDestino,
           ubicacion: ubicacionLote,
           cant_Nueva: cantNuevaFinal,
-          idtipoalmacen: lote.idalmacen || null, 
+         idtipoalmacen: lote.idalmacen ?? null,
         };
 
         const res = await insertTomaInventario(payload, user, idAperturaParaEnviar, conteoActual);
