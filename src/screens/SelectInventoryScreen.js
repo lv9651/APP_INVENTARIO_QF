@@ -132,152 +132,287 @@ export default function SelectInventoryScreen({ navigation, route }) {
   // ==========================================
   // EXPORTAR EXCEL (CONTEOS) - ORIGINAL
   // ==========================================
-  const exportToExcel = async (inv) => {
-    try {
-      const todosRaw = await getTomaInventario(null);
-      const idaperturainventario = inv?.idaperturainventario || inv?.id || null;
+ const exportToExcel = async (inv) => {
+  try {
+    const todosRaw = await getTomaInventario(null);
+    const idaperturainventario = inv?.idaperturainventario || inv?.id || null;
 
-      const todos = idaperturainventario
-        ? (todosRaw || []).filter((r) => String(r.idaperturainventario) === String(idaperturainventario))
-        : todosRaw || [];
+    const todos = idaperturainventario
+      ? (todosRaw || []).filter((r) => String(r.idaperturainventario) === String(idaperturainventario))
+      : todosRaw || [];
 
-      if (!todos || todos.length === 0) {
-        Alert.alert('Error', 'No hay registros en la base de datos para exportar');
-        return;
-      }
-
-      const pick = (obj, ...keys) => {
-        if (!obj) return undefined;
-        for (const k of keys) {
-          if (obj[k] !== undefined && obj[k] !== null) return obj[k];
-        }
-        return undefined;
-      };
-
-      const fmtFecha = (f) => {
-        if (!f) return '-';
-        try {
-          const s = String(f);
-          const d = new Date(f);
-          if (!isNaN(d.getTime())) {
-            const yyyy = d.getFullYear();
-            const mm = String(d.getMonth() + 1).padStart(2, '0');
-            const dd = String(d.getDate()).padStart(2, '0');
-            return `${yyyy}-${mm}-${dd}`;
-          }
-          return s.split('T')[0];
-        } catch { return String(f); }
-      };
-
-      const fmtDateTime = (f) => {
-        if (!f) return '-';
-        try {
-          const d = new Date(f);
-          if (!isNaN(d.getTime())) return d.toLocaleString();
-        } catch {}
-        return String(f);
-      };
-
-      const getConteo = (r) => Number(pick(r, 'conteo', 'Conteo', 'num_conteo', 'numConteo', 'NUM_CONTEO') || 1);
-
-      const porGrupo = new Map();
-      todos.forEach((r) => {
-        const idProd = String(pick(r, 'idproducto', 'idProducto', 'IdProducto') ?? '0').trim();
-        const numLote = String(pick(r, 'numLote', 'NumLote', 'numeroLote') ?? 'N/A').trim();
-        const key = `${idProd}__${numLote.toUpperCase()}`;
-        if (!porGrupo.has(key)) porGrupo.set(key, []);
-        porGrupo.get(key).push(r);
-      });
-
-      const data = [];
-      let contador = 1;
-      const gruposOrdenados = Array.from(porGrupo.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-
-      gruposOrdenados.forEach(([key, arr]) => {
-        const first = arr[0];
-        const idProd = String(pick(first, 'idproducto', 'idProducto') ?? '0').trim();
-        const numLote = String(pick(first, 'numLote', 'NumLote') ?? 'N/A').trim();
-        const cantExist = Math.max(...arr.map((r) => parseFloat(pick(r, 'cantExistencial', 'CantExistencial') ?? 0) || 0));
-        const c1 = arr.filter((r) => getConteo(r) === 1).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
-        const c2 = arr.filter((r) => getConteo(r) === 2).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
-        const c3 = arr.filter((r) => getConteo(r) === 3).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
-        const total = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
-        const dif = total - cantExist;
-        const hechos = [c1, c2, c3].filter((v) => v > 0).length;
-        const recon = dif !== 0 && hechos < 4 ? 'SI' : 'NO';
-        const ubicaciones = [...new Set(arr.map((r) => pick(r, 'ubicacion', 'Ubicacion')).filter((u) => u && u !== '-'))];
-        const usuarios = [...new Set(arr.map((r) => pick(r, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado', 'UsuarioRegistro', 'usuarioRegistro')).filter(Boolean))];
-        const sucursalesDest = [...new Set(arr.map((r) => pick(r, 'sucursal_destino')).filter(Boolean))];
-
-        const detalleConteo = (n) =>
-          arr.filter((r) => getConteo(r) === n && (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0) > 0)
-            .map((r) => {
-              const u = pick(r, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado', 'UsuarioRegistro');
-              const ub = pick(r, 'ubicacion', 'Ubicacion') || '-';
-              const f = fmtDateTime(pick(r, 'fechaRegistro', 'FechaRegistro'));
-              return `${u || '-'} (${ub}, ${f})`;
-            }).join(' / ') || '-';
-
-        data.push({
-          '#': contador++,
-          Tipo_Inventario: inv?.tipo || 'N/A',
-          Almacen: '',
-          Codigo_Barras: pick(first, 'codigoBarra', 'CodigoBarra', 'codigobarra') || '-',
-          idproducto: idProd,
-          Producto: pick(first, 'descripcion', 'Descripcion') || 'Sin descripción',
-          Lote: numLote,
-          Fecha_Recepcion: fmtFecha(pick(first, 'fechaRecepcion', 'FechaRecepcion')),
-          Sucursal_Origen: pick(first, 'nombresucursal', 'nombresucursal_logueado') || '-',
-          Sucursal_Destino: sucursalesDest.length > 0 ? sucursalesDest.join(' / ') : '-',
-          Ubicaciones: ubicaciones.length > 0 ? ubicaciones.join(' / ') : '-',
-          Cantidad_Existencial: cantExist,
-          Cantidad_Registrada_Total: total,
-          diferencial: dif,
-          Conteo_1: c1,
-          Conteo_2: c2,
-          Conteo_3: c3,
-          Reconteo_Requerido: recon,
-          Detalle_Conteo_1: detalleConteo(1),
-          Detalle_Conteo_2: detalleConteo(2),
-          Detalle_Conteo_3: detalleConteo(3),
-          Usuarios_Que_Aportaron: usuarios.length > 0 ? usuarios.join(' / ') : '-',
-          Fecha_Registro: fmtDateTime(pick(first, 'fechaRegistro', 'FechaRegistro')),
-          Fecha_Actualizacion: fmtDateTime(pick(first, 'fechaActualizacion', 'FechaActualizacion')),
-        });
-      });
-
-      const ws = XLSX.utils.json_to_sheet(data);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Inventario');
-      ws['!cols'] = [
-        { wch: 5 }, { wch: 14 }, { wch: 20 }, { wch: 15 }, { wch: 10 }, { wch: 40 },
-        { wch: 14 }, { wch: 14 }, { wch: 25 }, { wch: 22 }, { wch: 25 },
-        { wch: 14 }, { wch: 18 }, { wch: 14 },
-        { wch: 10 }, { wch: 10 }, { wch: 10 },
-        { wch: 14 }, { wch: 35 }, { wch: 35 }, { wch: 35 },
-        { wch: 30 }, { wch: 20 }, { wch: 20 },
-      ];
-
-      const excelBase64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
-      const fileName = `Inventario_${idaperturainventario}.xlsx`;
-      const fileUri = FileSystem.cacheDirectory + fileName;
-
-      await FileSystem.writeAsStringAsync(fileUri, excelBase64, { encoding: FileSystem.EncodingType.Base64 });
-
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          dialogTitle: 'Compartir inventario',
-        });
-      } else {
-        Alert.alert('Error', 'No se puede compartir en este dispositivo');
-      }
-    } catch (error) {
-      console.error('Error:', error);
-      Alert.alert('Error', 'No se pudo exportar: ' + error.message);
+    if (!todos || todos.length === 0) {
+      Alert.alert('Error', 'No hay registros en la base de datos para exportar');
+      return;
     }
-  };
 
+    const pick = (obj, ...keys) => {
+      if (!obj) return undefined;
+      for (const k of keys) {
+        if (obj[k] !== undefined && obj[k] !== null) return obj[k];
+      }
+      return undefined;
+    };
+
+    const fmtFecha = (f) => {
+      if (!f) return '-';
+      try {
+        const s = String(f);
+        const d = new Date(f);
+        if (!isNaN(d.getTime())) {
+          const yyyy = d.getFullYear();
+          const mm = String(d.getMonth() + 1).padStart(2, '0');
+          const dd = String(d.getDate()).padStart(2, '0');
+          return `${yyyy}-${mm}-${dd}`;
+        }
+        return s.split('T')[0];
+      } catch { return String(f); }
+    };
+
+    const fmtDateTime = (f) => {
+      if (!f) return '-';
+      try {
+        const d = new Date(f);
+        if (!isNaN(d.getTime())) return d.toLocaleString();
+      } catch {}
+      return String(f);
+    };
+
+    const getConteo = (r) => Number(pick(r, 'conteo', 'Conteo', 'num_conteo', 'numConteo', 'NUM_CONTEO') || 1);
+
+    const porGrupo = new Map();
+    todos.forEach((r) => {
+      const idProd = String(pick(r, 'idproducto', 'idProducto', 'IdProducto') ?? '0').trim();
+      const numLote = String(pick(r, 'numLote', 'NumLote', 'numeroLote') ?? 'N/A').trim();
+      const key = `${idProd}__${numLote.toUpperCase()}`;
+      if (!porGrupo.has(key)) porGrupo.set(key, []);
+      porGrupo.get(key).push(r);
+    });
+
+    const data = [];
+    let contador = 1;
+    const gruposOrdenados = Array.from(porGrupo.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+
+    gruposOrdenados.forEach(([key, arr]) => {
+      const first = arr[0];
+      const idProd = String(pick(first, 'idproducto', 'idProducto') ?? '0').trim();
+      const numLote = String(pick(first, 'numLote', 'NumLote') ?? 'N/A').trim();
+      const cantExist = Math.max(...arr.map((r) => parseFloat(pick(r, 'cantExistencial', 'CantExistencial') ?? 0) || 0));
+      const c1 = arr.filter((r) => getConteo(r) === 1).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
+      const c2 = arr.filter((r) => getConteo(r) === 2).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
+      const c3 = arr.filter((r) => getConteo(r) === 3).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
+      const total = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
+      const dif = total - cantExist;
+      const hechos = [c1, c2, c3].filter((v) => v > 0).length;
+      const recon = dif !== 0 && hechos < 4 ? 'SI' : 'NO';
+      const ubicaciones = [...new Set(arr.map((r) => pick(r, 'ubicacion', 'Ubicacion')).filter((u) => u && u !== '-'))];
+      const usuarios = [...new Set(arr.map((r) => pick(r, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado', 'UsuarioRegistro', 'usuarioRegistro')).filter(Boolean))];
+      const sucursalesDest = [...new Set(arr.map((r) => pick(r, 'sucursal_destino')).filter(Boolean))];
+
+      const detalleConteo = (n) =>
+        arr.filter((r) => getConteo(r) === n && (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0) > 0)
+          .map((r) => {
+            const u = pick(r, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado', 'UsuarioRegistro');
+            const ub = pick(r, 'ubicacion', 'Ubicacion') || '-';
+            const f = fmtDateTime(pick(r, 'fechaRegistro', 'FechaRegistro'));
+            return `${u || '-'} (${ub}, ${f})`;
+          }).join(' / ') || '-';
+
+      data.push({
+        '#': contador++,
+        Tipo_Inventario: inv?.tipo || 'N/A',
+        Almacen: '',
+        Codigo_Barras: pick(first, 'codigoBarra', 'CodigoBarra', 'codigobarra') || '-',
+        idproducto: idProd,
+        Producto: pick(first, 'descripcion', 'Descripcion') || 'Sin descripción',
+        Lote: numLote,
+        Fecha_Recepcion: fmtFecha(pick(first, 'fechaRecepcion', 'FechaRecepcion')),
+        Sucursal_Origen: pick(first, 'nombresucursal', 'nombresucursal_logueado') || '-',
+        Sucursal_Destino: sucursalesDest.length > 0 ? sucursalesDest.join(' / ') : '-',
+        Ubicaciones: ubicaciones.length > 0 ? ubicaciones.join(' / ') : '-',
+        Cantidad_Existencial: cantExist,
+        Cantidad_Registrada_Total: total,
+        diferencial: dif,
+        Conteo_1: c1,
+        Conteo_2: c2,
+        Conteo_3: c3,
+        Reconteo_Requerido: recon,
+        Detalle_Conteo_1: detalleConteo(1),
+        Detalle_Conteo_2: detalleConteo(2),
+        Detalle_Conteo_3: detalleConteo(3),
+        Usuarios_Que_Aportaron: usuarios.length > 0 ? usuarios.join(' / ') : '-',
+        Fecha_Registro: fmtDateTime(pick(first, 'fechaRegistro', 'FechaRegistro')),
+        Fecha_Actualizacion: fmtDateTime(pick(first, 'fechaActualizacion', 'FechaActualizacion')),
+      });
+    });
+
+    // 🆕 ORDENAR POR Cantidad_Registrada_Total DE MAYOR A MENOR
+    data.sort((a, b) => {
+      const va = parseFloat(a.Cantidad_Registrada_Total) || 0;
+      const vb = parseFloat(b.Cantidad_Registrada_Total) || 0;
+      return vb - va;
+    });
+
+    // Renumerar el campo '#'
+    data.forEach((row, idx) => { row['#'] = idx + 1; });
+
+    // ==========================================
+    // 🎨 GENERAR HTML (Excel lo abre como .xls)
+    // ==========================================
+    const hoy = new Date().toLocaleDateString('es-PE');
+    const fechaDescarga = new Date().toLocaleString('es-PE');
+    const horaInicio = inv?.fecha_inicio ? new Date(inv.fecha_inicio).toLocaleString('es-PE') : hoy;
+
+    const headers = [
+      '#', 'Tipo Inv.', 'Almacén', 'Código Barras', 'ID Producto', 'Producto', 'Lote',
+      'Fecha Recepción', 'Sucursal Origen', 'Sucursal Destino', 'Ubicaciones',
+      'Cant. Existencial', 'Cant. Registrada', 'Diferencial',
+      'Conteo 1', 'Conteo 2', 'Conteo 3', 'Reconteo',
+      'Detalle C1', 'Detalle C2', 'Detalle C3',
+      'Usuarios', 'Fecha Registro', 'Fecha Actualización',
+    ];
+
+    let filasHtml = '';
+    data.forEach((row, idx) => {
+      const dif = parseFloat(row.diferencial) || 0;
+      let colorDif = '#000000';
+      let bgDif = '#FFFFFF';
+      let signo = '';
+      if (dif > 0) {
+        colorDif = '#1E7E34';
+        bgDif = '#D4EDDA';
+        signo = '+';
+      } else if (dif < 0) {
+        colorDif = '#C0392B';
+        bgDif = '#F8D7DA';
+      }
+
+      const bgFila = idx % 2 === 0 ? '#FFFFFF' : '#F9FAFB';
+
+      // 🎨 Atributos HTML clásicos + CSS inline (Excel los lee mejor)
+      filasHtml += `
+        <tr bgcolor="${bgFila}">
+          <td style="border: 1px solid #CBD5E1; text-align: center; font-size: 10px; padding: 4px;">${row['#']}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: center; font-size: 10px; padding: 4px;">${row.Tipo_Inventario}</td>
+          <td style="border: 1px solid #CBD5E1; font-size: 10px; padding: 4px;">${row.Almacen}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: center; font-size: 10px; padding: 4px; font-family: Consolas, monospace;">${row.Codigo_Barras}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: center; font-size: 10px; padding: 4px;">${row.idproducto}</td>
+          <td style="border: 1px solid #CBD5E1; font-size: 10px; padding: 4px;">${row.Producto}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: center; font-size: 10px; padding: 4px; font-family: Consolas, monospace;">${row.Lote}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: center; font-size: 10px; padding: 4px;">${row.Fecha_Recepcion}</td>
+          <td style="border: 1px solid #CBD5E1; font-size: 10px; padding: 4px;">${row.Sucursal_Origen}</td>
+          <td style="border: 1px solid #CBD5E1; font-size: 10px; padding: 4px;">${row.Sucursal_Destino}</td>
+          <td style="border: 1px solid #CBD5E1; font-size: 10px; padding: 4px;">${row.Ubicaciones}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: right; font-size: 10px; padding: 4px;">${row.Cantidad_Existencial}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: right; font-size: 10px; padding: 4px; font-weight: bold;">${row.Cantidad_Registrada_Total}</td>
+          <td bgcolor="${bgDif}" style="border: 1px solid #CBD5E1; text-align: right; font-size: 10px; padding: 4px; color: ${colorDif}; background-color: ${bgDif}; font-weight: bold;">${signo}${dif}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: right; font-size: 10px; padding: 4px;">${row.Conteo_1}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: right; font-size: 10px; padding: 4px;">${row.Conteo_2}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: right; font-size: 10px; padding: 4px;">${row.Conteo_3}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: center; font-size: 10px; padding: 4px;">${row.Reconteo_Requerido}</td>
+          <td style="border: 1px solid #CBD5E1; font-size: 10px; padding: 4px;">${row.Detalle_Conteo_1}</td>
+          <td style="border: 1px solid #CBD5E1; font-size: 10px; padding: 4px;">${row.Detalle_Conteo_2}</td>
+          <td style="border: 1px solid #CBD5E1; font-size: 10px; padding: 4px;">${row.Detalle_Conteo_3}</td>
+          <td style="border: 1px solid #CBD5E1; font-size: 10px; padding: 4px;">${row.Usuarios_Que_Aportaron}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: center; font-size: 10px; padding: 4px;">${row.Fecha_Registro}</td>
+          <td style="border: 1px solid #CBD5E1; text-align: center; font-size: 10px; padding: 4px;">${row.Fecha_Actualizacion}</td>
+        </tr>
+      `;
+    });
+
+    // 🎨 Cabecera con atributos HTML clásicos
+    const headersHtml = headers
+      .map((h) => `<th bgcolor="#1A5490" style="background-color: #1A5490; color: #FFFFFF; font-size: 10px; font-weight: bold; text-align: center; padding: 8px 4px; border: 1px solid #1A365D; vertical-align: middle;">${h}</th>`)
+      .join('');
+
+    const htmlContent = `
+      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+      <head>
+        <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+        <style>
+          body { font-family: Arial, sans-serif; }
+          table { border-collapse: collapse; }
+          .titulo-principal {
+            background-color: #1A5490;
+            color: #FFFFFF;
+            font-size: 14px;
+            font-weight: bold;
+            text-align: center;
+            padding: 10px;
+            border: 2px solid #1A5490;
+            letter-spacing: 1px;
+          }
+          .meta-label {
+            background-color: #E8EEF5;
+            color: #1A5490;
+            font-size: 10px;
+            font-weight: bold;
+            padding: 5px 6px;
+            border: 1px solid #B8C9DC;
+          }
+          .meta-valor {
+            background-color: #FFFFFF;
+            font-size: 10px;
+            padding: 5px 6px;
+            border: 1px solid #B8C9DC;
+          }
+        </style>
+      </head>
+      <body>
+        <table border="1" cellpadding="4" cellspacing="0" width="100%">
+          <tr>
+            <td colspan="${headers.length}" bgcolor="#1A5490" class="titulo-principal">REPORTE DE INVENTARIO</td>
+          </tr>
+          <tr>
+            <td colspan="2" bgcolor="#E8EEF5" class="meta-label">Tipo:</td>
+            <td colspan="4" class="meta-valor">${inv?.tipo || 'N/A'}</td>
+            <td colspan="2" bgcolor="#E8EEF5" class="meta-label">Apertura:</td>
+            <td colspan="4" class="meta-valor">${idaperturainventario || 'N/A'}</td>
+            <td colspan="2" bgcolor="#E8EEF5" class="meta-label">Sucursal:</td>
+            <td colspan="4" class="meta-valor">${inv?.nombre_sucursal_inventario || 'N/A'}</td>
+            <td colspan="2" bgcolor="#E8EEF5" class="meta-label">Conteo:</td>
+            <td colspan="4" class="meta-valor">${inv?.conteo_actual || 1}</td>
+          </tr>
+          <tr>
+            <td colspan="2" bgcolor="#E8EEF5" class="meta-label">Fecha Inicio:</td>
+            <td colspan="4" class="meta-valor">${horaInicio}</td>
+            <td colspan="2" bgcolor="#E8EEF5" class="meta-label">Fecha Descarga:</td>
+            <td colspan="4" class="meta-valor">${fechaDescarga}</td>
+            <td colspan="2" bgcolor="#E8EEF5" class="meta-label">Registros:</td>
+            <td colspan="4" class="meta-valor">${data.length}</td>
+            <td colspan="6" class="meta-valor"></td>
+          </tr>
+          <tr><td colspan="${headers.length}" style="height: 8px;"></td></tr>
+          <tr>${headersHtml}</tr>
+          ${filasHtml}
+        </table>
+      </body>
+      </html>
+    `;
+
+    // ==========================================
+    // GUARDAR COMO .xls (HTML)
+    // ==========================================
+    const fileName = `Inventario_${idaperturainventario}.xls`;
+    const fileUri = FileSystem.cacheDirectory + fileName;
+
+    await FileSystem.writeAsStringAsync(fileUri, htmlContent, {
+      encoding: FileSystem.EncodingType.UTF8,
+    });
+
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(fileUri, {
+        mimeType: 'application/vnd.ms-excel',
+        dialogTitle: 'Compartir inventario',
+      });
+    } else {
+      Alert.alert('Error', 'No se puede compartir en este dispositivo');
+    }
+  } catch (error) {
+    console.error('Error:', error);
+    Alert.alert('Error', 'No se pudo exportar: ' + error.message);
+  }
+};
   // ==========================================
   // FORMATO OFICIAL (NO DROGUERÍA) - ORIGINAL
   // ==========================================
