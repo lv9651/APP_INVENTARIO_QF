@@ -221,7 +221,19 @@ export default function SelectInventoryScreen({ navigation, route }) {
       data.push({
         '#': contador++,
         Tipo_Inventario: inv?.tipo || 'N/A',
-        Almacen: '',
+        Almacen:  (() => {
+  // 1) intentar desde el registro del grupo (tomainventario.idtipoalmacen)
+  const idAlmReg =
+    pick(first, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen') ??
+    pick(arr.find((r) => pick(r, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen') != null) || {}, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen');
+
+  // 2) si no hay, usar el del inventario (fallback)
+  const idAlm = idAlmReg != null && String(idAlmReg).trim() !== ''
+    ? String(idAlmReg).trim()
+    : (inv?.idtipoalmacen != null ? String(inv.idtipoalmacen).trim() : '-');
+
+  return idAlm;
+})(),
         Codigo_Barras: pick(first, 'codigoBarra', 'CodigoBarra', 'codigobarra') || '-',
         idproducto: idProd,
         Producto: pick(first, 'descripcion', 'Descripcion') || 'Sin descripción',
