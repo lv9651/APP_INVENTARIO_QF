@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity,
+  View, Text, TextInput, TouchableOpacity, Modal,
   StyleSheet, Alert, ScrollView, ActivityIndicator, BackHandler
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
@@ -11,7 +11,25 @@ import {
   obtenerLotesGeneral,
   eliminarTomaInventario,
   getInventarioEstado,
+  obtenerLotesProductoGeneral
 } from '../services/api';
+
+// 👇 OVERLAY (FUERA del componente)
+function LoadingOverlay({ visible, texto, segundos }) {
+  if (!visible) return null;
+  const mm = String(Math.floor(segundos / 60)).padStart(2, '0');
+  const ss = String(segundos % 60).padStart(2, '0');
+
+  return (
+    <View style={styles.loadingOverlay}>
+      <View style={styles.loadingCard}>
+        <ActivityIndicator size="large" color="#3498db" />
+        <Text style={styles.loadingTitle}>{texto || 'Guardando...'}</Text>
+        <Text style={styles.loadingTimer}>⏱️ {mm}:{ss}</Text>
+      </View>
+    </View>
+  );
+}
 
 const normalizarFecha = (fecha) => {
   if (!fecha) return 'SIN_FECHA';
@@ -95,6 +113,7 @@ const agruparLotesGeneral = (
         fechaRecepcion: fRecepcionRaw,
         fechaFabricacion: item.fechafabricacion || item.fechaFabricacion || null,
         idalmacensucursal: item.idalmacensucursal,
+         idalmacen: item.idalmacen,
         idsucursal: idsucursal,
         nombresucursal: item.nombresucursal || defaultSucursalNombre,
         cantidadExistencial: cantExistNum,
@@ -146,6 +165,7 @@ const detectarAdmin = (user) => {
 
 const SUCURSAL_ORVIT = 67;
 const SUCURSAL_QF_ALMACEN = 22;
+const ALMACEN_PRODUCTO_TERMINADO = 131;
 
 export default function EditProductScreen({ route, navigation: navigationProp }) {
   const navigation = useNavigation() || navigationProp;
@@ -166,13 +186,9 @@ export default function EditProductScreen({ route, navigation: navigationProp })
   } = params;
 
   const esAdmin = detectarAdmin(user);
-const conteoActual = Number(
-  inventarioActivo?.conteo_actual ?? conteoActualParam ?? 1
-);
-
-  console.log('🔍 [Edit] conteoActualParam =', conteoActualParam);
-  console.log('🔍 [Edit] inventarioActivo?.conteo_actual =', inventarioActivo?.conteo_actual);
-  console.log('🔍 [Edit] conteoActual final =', conteoActual);
+  const conteoActual = Number(
+    inventarioActivo?.conteo_actual ?? conteoActualParam ?? 1
+  );
 
   const sucursalUsuario = Number(user?.sucursalId || 0);
   const esSucursalConTabs =
@@ -183,6 +199,15 @@ const conteoActual = Number(
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  // 👇 ESTADOS DEL OVERLAY
+  const [procesandoSegundos, setProcesandoSegundos] = useState(0);
+
+  const [modalEditarVisible, setModalEditarVisible] = useState(false);
+  const [loteEditando, setLoteEditando] = useState(null);
+  const [inputCantidad, setInputCantidad] = useState('');
+  const [inputUbicacion, setInputUbicacion] = useState('');
+
   const [product, setProduct] = useState({
     idProducto: '',
     descripcion: '',
@@ -196,6 +221,7 @@ const conteoActual = Number(
     nombresucursal: '',
     sucursal_destino: '',
     ubicacion: '',
+    multiplo: 1,
   });
 
   const [lotes, setLotes] = useState([]);
@@ -215,6 +241,22 @@ const conteoActual = Number(
   const tableCardRef = useRef(null);
   const loteRowRefs = useRef({});
   const scrolledToLoteRef = useRef(false);
+
+  // 👇 HOOK DEL TEMPORIZADOR (usa `saving` que ya tienes)
+  useEffect(() => {
+    let interval = null;
+    if (saving) {
+      setProcesandoSegundos(0);
+      interval = setInterval(() => {
+        setProcesandoSegundos((s) => s + 1);
+      }, 1000);
+    } else {
+      setProcesandoSegundos(0);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [saving]);
 
   useEffect(() => {
     if (esObligatorio && lotes.length > 0) {
@@ -237,7 +279,11 @@ const conteoActual = Number(
     if (!fromScanner || modoEditarReal) return;
     if (!barcode) return;
 
-    if (esSucursalConTabs) {
+    const idAlmacen = Number(idtipoalmacen || inventarioActivo?.idtipoalmacen || 0);
+
+    if (idAlmacen === ALMACEN_PRODUCTO_TERMINADO) {
+      cargarLotesTabPT(sucursalUsuario, user?.sucursalNombre || 'SUCURSAL', setLotesUnicos, setLoadingTabUnico);
+    } else if (esSucursalConTabs) {
       cargarLotesTab(SUCURSAL_ORVIT, 'ALMACEN ORVIT', setLotesOrvit, setLoadingTabOrvit);
       cargarLotesTab(SUCURSAL_QF_ALMACEN, 'QF ALMACEN', setLotesQfAlmacen, setLoadingTabQf);
     } else {
@@ -248,7 +294,7 @@ const conteoActual = Number(
         setLoadingTabUnico
       );
     }
-  }, [fromScanner, modoEditarReal, barcode, esSucursalConTabs, sucursalUsuario]);
+  }, [fromScanner, modoEditarReal, barcode, esSucursalConTabs, sucursalUsuario, idtipoalmacen]);
 
   useEffect(() => {
     if (!fromScanner || modoEditarReal || !loteEscaneadoInfo) return;
@@ -280,6 +326,25 @@ const conteoActual = Number(
     fromScanner, modoEditarReal, loteEscaneadoInfo, esSucursalConTabs,
   ]);
 
+  const cargarLotesTabPT = async (idsucursal, nombreSucursal, setLotesFn, setLoadingFn) => {
+    setLoadingFn(true);
+    try {
+      const res = await obtenerLotesProductoGeneral(barcode, 0, idsucursal);
+
+      if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
+        const agrupados = agruparLotesGeneral(res.data, idsucursal, nombreSucursal);
+        setLotesFn(agrupados);
+      } else {
+        setLotesFn([]);
+      }
+    } catch (e) {
+      console.error(`Error cargando lotes PT de ${nombreSucursal}:`, e);
+      setLotesFn([]);
+    } finally {
+      setLoadingFn(false);
+    }
+  };
+
   const cargarLotesTab = async (idsucursal, nombreSucursal, setLotesFn, setLoadingFn) => {
     setLoadingFn(true);
     try {
@@ -308,7 +373,7 @@ const conteoActual = Number(
     return date.toISOString().split('T')[0];
   };
 
-  const loadLotes = async (codigoBarra, loteScanner = null, isEditMode = false) => {
+  const loadLotes = async (codigoBarra, loteScanner = null, isEditMode = false, multiploOverride = 1) => {
     const idsucursal = user?.sucursalId;
 
     if (!codigoBarra) {
@@ -318,281 +383,223 @@ const conteoActual = Number(
 
     setLoadingLotes(true);
 
-    if (isEditMode) {
-      try {
-        const todosLosRegistros = await getTomaInventario(null);
+    try {
+      const todosLosRegistros = await getTomaInventario(null);
 
-        const registrosProducto = (todosLosRegistros || []).filter((r) => {
-          const codReg = String(
-            pick(r, 'CodigoBarra', 'codigoBarra', 'codigobarra') || ''
-          ).trim();
-          const codBuscar = String(codigoBarra || '').trim();
-          return codReg === codBuscar;
-        });
+      const registrosProducto = (todosLosRegistros || []).filter((r) => {
+        const codReg = String(
+          pick(r, 'CodigoBarra', 'codigoBarra', 'codigobarra') || ''
+        ).trim();
+        const codBuscar = String(codigoBarra || '').trim();
+        return codReg === codBuscar;
+      });
 
-        const gruposMap = new Map();
+      const gruposMap = new Map();
+      let multiploActual = Number(multiploOverride) || 1;
 
-        registrosProducto.forEach((reg, idx) => {
-          const cantNueva =
-            parseFloat(pick(reg, 'Cant_Nueva', 'cant_Nueva', 'cant_nueva') ?? 0) || 0;
+      if (multiploActual === 1) {
+        try {
+          const resLotes = await obtenerLotesProductoGeneral(codigoBarra, 0, idsucursal);
+          if (resLotes && resLotes.success && resLotes.data.length > 0) {
+            const primerLote = resLotes.data[0];
+            if (primerLote.multiplo && Number(primerLote.multiplo) > 1) {
+              multiploActual = Number(primerLote.multiplo);
+              setProduct(prev => ({ ...prev, multiplo: multiploActual }));
+            }
+          }
+        } catch (e) {}
+      }
 
-          const ubicRaw = pick(reg, 'ubicacion', 'Ubicacion') || '';
-          const ubic = ubicRaw && ubicRaw !== '-' ? String(ubicRaw).trim() : '';
+      registrosProducto.forEach((reg, idx) => {
+        const cantNueva =
+          parseFloat(pick(reg, 'Cant_Nueva', 'cant_Nueva', 'cant_nueva') ?? 0) || 0;
 
-          const numLote = String(
-            pick(reg, 'NumLote', 'numLote', 'numeroLote') || 'S/L'
-          ).trim();
+        const ubicRaw = pick(reg, 'ubicacion', 'Ubicacion') || '';
+        const ubic = ubicRaw && ubicRaw !== '-' ? String(ubicRaw).trim() : '';
 
-          const idToma =
-            pick(reg, 'idtomainventario', 'idTomaInventario', 'IdTomaInventario') ||
-            null;
+        const numLote = String(
+          pick(reg, 'NumLote', 'numLote', 'numeroLote') || 'S/L'
+        ).trim();
 
-          const idSucursalReg = String(
-            pick(
-              reg,
-              'idsucursal_destino',
-              'idsucursal',
-              'id_sucursal_origen',
-              'idsucursal_logueado'
-            ) || ''
-          ).trim();
+        const idToma =
+          pick(reg, 'idtomainventario', 'idTomaInventario', 'IdTomaInventario') ||
+          null;
 
-          const nombreSucursalReg = String(
-            pick(reg, 'nombresucursal', 'nombresucursal_logueado', 'sucursal_destino') || ''
-          )
-            .toUpperCase()
-            .trim();
-
-          const autorOriginal = {
-            idEmpleado: pick(reg, 'IdEmpleado', 'idEmpleado', 'idempleado') || null,
-            usuarioRegistro:
-              pick(reg, 'UsuarioRegistro', 'usuarioRegistro', 'username') || '',
-            empleadoRegistro:
-              pick(reg, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado') || '',
-            idusuario: pick(reg, 'idusuario', 'IdUsuario') || null,
-          };
-
-          const fechaRecepRaw = pick(
+        const idSucursalReg = String(
+          pick(
             reg,
-            'FechaRecepcion',
-            'fechaRecepcion',
-            'fecharecepcion'
-          );
-          const fRecepcionNorm = normalizarFecha(fechaRecepRaw);
+            'idsucursal_destino',
+            'idsucursal',
+            'id_sucursal_origen',
+            'idsucursal_logueado'
+          ) || ''
+        ).trim();
 
-          const conteoReg = Number(pick(reg, 'conteo') || 1);   // 🆕
+        const autorOriginal = {
+          idEmpleado: pick(reg, 'IdEmpleado', 'idEmpleado', 'idempleado') || null,
+          usuarioRegistro:
+            pick(reg, 'UsuarioRegistro', 'usuarioRegistro', 'username') || '',
+          empleadoRegistro:
+            pick(reg, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado') || '',
+          idusuario: pick(reg, 'idusuario', 'IdUsuario') || null,
+        };
 
-          const groupKey = `${numLote.toUpperCase()}__${fRecepcionNorm}__${idSucursalReg}`;
+        const fechaRecepRaw = pick(
+          reg,
+          'FechaRecepcion',
+          'fechaRecepcion',
+          'fecharecepcion'
+        );
+        const fRecepcionNorm = normalizarFecha(fechaRecepRaw);
 
-          if (!gruposMap.has(groupKey)) {
-            gruposMap.set(groupKey, {
-              key: groupKey,
-              groupKey: groupKey,
-              idTomaInventario: idToma,
-              idsTomaInventario: idToma ? [idToma] : [],
-              numeroLote: numLote,
-              fechaValidez: pick(reg, 'FechaValidez', 'fechaValidez') || null,
-              fechaFabricacion:
-                pick(reg, 'FechaFabricacion', 'fechaFabricacion') || null,
-              fechaRecepcion: fechaRecepRaw || null,
-              cantidadExistencial: 0,
-              idsucursal: idSucursalReg,
-              nombresucursal:
-                pick(reg, 'nombresucursal', 'nombresucursal_logueado') || '',
-              cantInput: '',
-              ubicacionInput: '',
-              ubicacionAgrupada: '',
-              isModified: false,
-              esDelScanner: false,
-              autorOriginal,
-              subLotes: [],
-              cantidadRegistrada: 0,
-              ubicacionesRegistradas: [],
-              totalRegistrado: 0,
-              tieneRegistroPropio: false,
-            });
-          }
+        const conteoReg = Number(pick(reg, 'conteo') || 1);
 
-          const grupo = gruposMap.get(groupKey);
-      const cantExistReg = parseFloat(pick(reg, 'CantExistencial', 'cantExistencial') ?? 0) || 0;
-grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistReg);
+        const groupKey = `${numLote.toUpperCase()}__${fRecepcionNorm}__${idSucursalReg}`;
 
-          if (idToma && !grupo.idsTomaInventario.includes(idToma)) {
-            grupo.idsTomaInventario.push(idToma);
-          }
-          if (ubic && !grupo.ubicacionesRegistradas.includes(ubic)) {
-            grupo.ubicacionesRegistradas.push(ubic);
-          }
-
-          grupo.subLotes.push({
-            key: `sub-${idToma || idx}`,
+        if (!gruposMap.has(groupKey)) {
+          gruposMap.set(groupKey, {
+            key: groupKey,
+            groupKey: groupKey,
             idTomaInventario: idToma,
+            idsTomaInventario: idToma ? [idToma] : [],
             numeroLote: numLote,
-            cantidadExistencial:
-              parseFloat(pick(reg, 'CantExistencial', 'cantExistencial') ?? 0) || 0,
-            fechaRecepcion: fechaRecepRaw || null,
             fechaValidez: pick(reg, 'FechaValidez', 'fechaValidez') || null,
             fechaFabricacion:
               pick(reg, 'FechaFabricacion', 'fechaFabricacion') || null,
+            fechaRecepcion: fechaRecepRaw || null,
+            cantidadExistencial: 0,
             idsucursal: idSucursalReg,
             nombresucursal:
               pick(reg, 'nombresucursal', 'nombresucursal_logueado') || '',
-            ubicacion: ubic,
-            cantNueva,
+            cantInput: '',
+            ubicacionInput: '',
+            ubicacionAgrupada: '',
+            isModified: false,
+            esDelScanner: false,
             autorOriginal,
-            conteo: conteoReg,   // 🆕
+            subLotes: [],
+            cantidadRegistrada: 0,
+            ubicacionesRegistradas: [],
+            totalRegistrado: 0,
+            tieneRegistroPropio: false,
           });
+        }
+
+        const grupo = gruposMap.get(groupKey);
+        const cantExistReg = parseFloat(pick(reg, 'CantExistencial', 'cantExistencial') ?? 0) || 0;
+        grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistReg);
+
+        if (idToma && !grupo.idsTomaInventario.includes(idToma)) {
+          grupo.idsTomaInventario.push(idToma);
+        }
+        if (ubic && !grupo.ubicacionesRegistradas.includes(ubic)) {
+          grupo.ubicacionesRegistradas.push(ubic);
+        }
+
+        grupo.subLotes.push({
+          key: `sub-${idToma || idx}`,
+          idTomaInventario: idToma,
+          numeroLote: numLote,
+          cantidadExistencial:
+            parseFloat(pick(reg, 'CantExistencial', 'cantExistencial') ?? 0) || 0,
+          fechaRecepcion: fechaRecepRaw || null,
+          fechaValidez: pick(reg, 'FechaValidez', 'fechaValidez') || null,
+          fechaFabricacion:
+            pick(reg, 'FechaFabricacion', 'fechaFabricacion') || null,
+          idsucursal: idSucursalReg,
+          nombresucursal:
+            pick(reg, 'nombresucursal', 'nombresucursal_logueado') || '',
+          ubicacion: ubic,
+          cantNueva,
+          autorOriginal,
+          conteo: conteoReg,
+        });
+      });
+
+      const todosLosGrupos = Array.from(gruposMap.values());
+
+      todosLosGrupos.forEach((grupo) => {
+        grupo.conteosPorLote = {
+          1: grupo.subLotes.filter((s) => Number(s.conteo || 1) === 1).reduce((sum, s) => sum + (s.cantNueva || 0), 0),
+          2: grupo.subLotes.filter((s) => Number(s.conteo || 1) === 2).reduce((sum, s) => sum + (s.cantNueva || 0), 0),
+          3: grupo.subLotes.filter((s) => Number(s.conteo || 1) === 3).reduce((sum, s) => sum + (s.cantNueva || 0), 0),
+        };
+
+        const c1 = grupo.conteosPorLote[1];
+        const c2 = grupo.conteosPorLote[2];
+        const c3 = grupo.conteosPorLote[3];
+        grupo.totalRegistrado = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
+
+        const ubicUnicas = [...new Set(grupo.ubicacionesRegistradas.filter(Boolean))];
+        grupo.ubicacionAgrupada = ubicUnicas.length > 0 ? ubicUnicas.join('/') : '-';
+
+        let cantUsuarioActual = 0;
+        let ubicUsuarioActual = '';
+        let tieneRegistroPropio = false;
+
+        grupo.subLotes.forEach((sub) => {
+          const esDelConteoActual = Number(sub.conteo || 1) === conteoActual;
+
+          if (esDelConteoActual && (sub.cantNueva || 0) > 0) {
+            tieneRegistroPropio = true;
+            cantUsuarioActual += sub.cantNueva || 0;
+            if (sub.ubicacion && !ubicUsuarioActual) {
+              ubicUsuarioActual = sub.ubicacion;
+            }
+          }
         });
 
-        const todosLosGrupos = Array.from(gruposMap.values());
+        grupo.tieneRegistroPropio = tieneRegistroPropio;
 
-        const userIdActual = String(user?.id ?? '');
-        const usernameActual = String(user?.username ?? '').toUpperCase();
-
-        todosLosGrupos.forEach((grupo) => {
-  // 🆕 Cantidades por conteo (para mostrar C1, C2, C3 en la tabla)
-  grupo.conteosPorLote = {
-    1: grupo.subLotes
-      .filter((s) => Number(s.conteo || 1) === 1)
-      .reduce((sum, s) => sum + (s.cantNueva || 0), 0),
-    2: grupo.subLotes
-      .filter((s) => Number(s.conteo || 1) === 2)
-      .reduce((sum, s) => sum + (s.cantNueva || 0), 0),
-    3: grupo.subLotes
-      .filter((s) => Number(s.conteo || 1) === 3)
-      .reduce((sum, s) => sum + (s.cantNueva || 0), 0),
-  };
-
-  // Total agrupado = último conteo > 0
-  const c1 = grupo.conteosPorLote[1];
-  const c2 = grupo.conteosPorLote[2];
-  const c3 = grupo.conteosPorLote[3];
-  grupo.totalRegistrado = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
-
-  const ubicUnicas = [...new Set(grupo.ubicacionesRegistradas.filter(Boolean))];
-  grupo.ubicacionAgrupada = ubicUnicas.length > 0 ? ubicUnicas.join('/') : '-';
-
-  let cantUsuarioActual = 0;
-  let ubicUsuarioActual = '';
-  let tieneRegistroPropio = false;
-
-  grupo.subLotes.forEach((sub) => {
-    const idSub = String(
-      sub.autorOriginal?.idEmpleado ?? sub.autorOriginal?.idusuario ?? ''
-    );
-    const userSub = String(
-      sub.autorOriginal?.usuarioRegistro ?? ''
-    ).toUpperCase();
-
-    const esDelUsuario =
-      (userIdActual && idSub === userIdActual) ||
-      (usernameActual && userSub === usernameActual);
-
-    const esDelConteoActual = Number(sub.conteo || 1) === conteoActual;
-
-    if (esDelUsuario && esDelConteoActual) {
-      tieneRegistroPropio = true;
-      cantUsuarioActual += sub.cantNueva || 0;
-      if (sub.ubicacion && !ubicUsuarioActual) {
-        ubicUsuarioActual = sub.ubicacion;
-      }
-    }
-  });
-
-  grupo.tieneRegistroPropio = tieneRegistroPropio;
-
-  grupo.cantInput =
-    tieneRegistroPropio && cantUsuarioActual > 0
-      ? String(cantUsuarioActual)
-      : '';
-
-  grupo.ubicacionInput = tieneRegistroPropio ? ubicUsuarioActual : '';
-});
-        if (esSucursalConTabs) {
-          const orvit = [];
-          const qfAlmacen = [];
-
-          todosLosGrupos.forEach((loteObj) => {
-            const idSucursalReg = loteObj.idsucursal;
-            const nombreSucursalReg = String(loteObj.nombresucursal || '')
-              .toUpperCase()
-              .trim();
-
-            const esOrvit =
-              idSucursalReg === '67' || nombreSucursalReg.includes('ORVIT');
-            const esQfAlmacen =
-              idSucursalReg === '22' || nombreSucursalReg.includes('ALMACEN');
-
-            if (esOrvit) {
-              orvit.push(loteObj);
-            } else if (esQfAlmacen) {
-              qfAlmacen.push(loteObj);
-            } else {
-              if (idsucursal === 67) orvit.push(loteObj);
-              else qfAlmacen.push(loteObj);
-            }
-          });
-
-          setLotesOrvit(orvit);
-          setLotesQfAlmacen(qfAlmacen);
-          setLotes([...orvit, ...qfAlmacen]);
+        if (tieneRegistroPropio && cantUsuarioActual > 0) {
+          if (multiploActual > 1) {
+            const cajas = Math.floor(cantUsuarioActual / multiploActual);
+            const sueltas = cantUsuarioActual % multiploActual;
+            grupo.cantInput = `${cajas}F${sueltas}`;
+          } else {
+            grupo.cantInput = String(cantUsuarioActual);
+          }
         } else {
-          setLotesUnicos(todosLosGrupos);
-          setLotesOrvit([]);
-          setLotesQfAlmacen([]);
-          setLotes(todosLosGrupos);
+          grupo.cantInput = '';
         }
-      } catch (error) {
-        console.error('❌ [LOTES] Error en modo editar:', error);
-        setLotes([]);
+
+        grupo.ubicacionInput = tieneRegistroPropio ? ubicUsuarioActual : '';
+      });
+
+      if (esSucursalConTabs) {
+        const orvit = [];
+        const qfAlmacen = [];
+
+        todosLosGrupos.forEach((loteObj) => {
+          const idSucursalReg = loteObj.idsucursal;
+          const nombreSucursalReg = String(loteObj.nombresucursal || '').toUpperCase().trim();
+
+          const esOrvit = idSucursalReg === '67' || nombreSucursalReg.includes('ORVIT');
+          const esQfAlmacen = idSucursalReg === '22' || nombreSucursalReg.includes('ALMACEN');
+
+          if (esOrvit) orvit.push(loteObj);
+          else if (esQfAlmacen) qfAlmacen.push(loteObj);
+          else {
+            if (idsucursal === 67) orvit.push(loteObj);
+            else qfAlmacen.push(loteObj);
+          }
+        });
+
+        setLotesOrvit(orvit);
+        setLotesQfAlmacen(qfAlmacen);
+        setLotes([...orvit, ...qfAlmacen]);
+      } else {
+        setLotesUnicos(todosLosGrupos);
         setLotesOrvit([]);
         setLotesQfAlmacen([]);
-        setLotesUnicos([]);
-      } finally {
-        setLoadingLotes(false);
-      }
-      return;
-    }
-
-    if (!idsucursal) {
-      setLotes([]);
-      setLoadingLotes(false);
-      return;
-    }
-
-    try {
-      const idtipoalmacenLocal =
-        route?.params?.inventarioActivo?.idtipoalmacen ||
-        route?.params?.idtipoalmacen ||
-        null;
-      const res = await obtenerLotesGeneral(
-        codigoBarra,
-        idsucursal,
-        idtipoalmacenLocal
-      );
-
-      let agrupados = [];
-      if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
-        agrupados = agruparLotesGeneral(
-          res.data,
-          idsucursal,
-          user?.sucursalNombre
-        );
-      }
-
-      setLotes(agrupados);
-      if (!esSucursalConTabs) {
-        setLotesUnicos(agrupados);
+        setLotes(todosLosGrupos);
       }
     } catch (error) {
-      console.error('❌ [LOTES] Error:', error);
-      setLotes([]);
-      if (!esSucursalConTabs) {
-        setLotesUnicos([]);
-      }
+      console.error('❌ [LOTES] Error en modo editar:', error);
     } finally {
       setLoadingLotes(false);
     }
+    return;
   };
 
   const loadInitialData = async () => {
@@ -606,20 +613,12 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
           fechaRecepcion: normalizarFecha(productoData.fechaRecepcion),
         });
 
-        const idSucursalDestinoScan = Number(
-          productoData.idsucursal_destino || 0
-        );
+        const idSucursalDestinoScan = Number(productoData.idsucursal_destino || 0);
 
         if (esSucursalConTabs) {
-          if (idSucursalDestinoScan === SUCURSAL_QF_ALMACEN) {
-            setTabActivo('QF_ALMACEN');
-          } else if (idSucursalDestinoScan === SUCURSAL_ORVIT) {
-            setTabActivo('ORVIT');
-          } else {
-            setTabActivo(
-              sucursalUsuario === SUCURSAL_QF_ALMACEN ? 'QF_ALMACEN' : 'ORVIT'
-            );
-          }
+          if (idSucursalDestinoScan === SUCURSAL_QF_ALMACEN) setTabActivo('QF_ALMACEN');
+          else if (idSucursalDestinoScan === SUCURSAL_ORVIT) setTabActivo('ORVIT');
+          else setTabActivo(sucursalUsuario === SUCURSAL_QF_ALMACEN ? 'QF_ALMACEN' : 'ORVIT');
         }
 
         setProduct({
@@ -627,41 +626,30 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
           descripcion: productoData.descripcion || '',
           numLote: productoData.numLote || '',
           cantExistencial: productoData.cantExistencial?.toString() || '',
-          fechaFabricacion: productoData.fechaFabricacion
-            ? formatDate(productoData.fechaFabricacion)
-            : '',
-          fechaValidez: productoData.fechaValidez
-            ? formatDate(productoData.fechaValidez)
-            : '',
-          fechaRecepcion: productoData.fechaRecepcion
-            ? formatDate(productoData.fechaRecepcion)
-            : '',
+          fechaFabricacion: productoData.fechaFabricacion ? formatDate(productoData.fechaFabricacion) : '',
+          fechaValidez: productoData.fechaValidez ? formatDate(productoData.fechaValidez) : '',
+          fechaRecepcion: productoData.fechaRecepcion ? formatDate(productoData.fechaRecepcion) : '',
           codigobarra: codigoBarraFinal,
-          nombresucursal:
-            productoData.nombresucursal || user?.sucursalNombre || '',
+          nombresucursal: productoData.nombresucursal || user?.sucursalNombre || '',
           sucursal_destino: productoData.sucursal_destino || '',
           ubicacion: '',
           cant_Nueva: '',
+          multiplo: productoData.multiplo || 1,
         });
 
         let yaExiste = false;
         try {
           const todosLosRegistros = await getTomaInventario(null);
           const registrosProducto = (todosLosRegistros || []).filter((r) => {
-            const codReg = String(
-              pick(r, 'CodigoBarra', 'codigoBarra', 'codigobarra') || ''
-            ).trim();
-            const codBuscar = String(codigoBarraFinal).trim();
-            return codReg === codBuscar;
+            const codReg = String(pick(r, 'CodigoBarra', 'codigoBarra', 'codigobarra') || '').trim();
+            return codReg === String(codigoBarraFinal).trim();
           });
           yaExiste = registrosProducto.length > 0;
-        } catch (err) {
-          console.error('❌ [EDIT] Error verificando registros:', err);
-        }
+        } catch (err) {}
 
         if (yaExiste) {
           setModoEditarReal(true);
-          await loadLotes(codigoBarraFinal, null, true);
+          await loadLotes(codigoBarraFinal, null, true, productoData.multiplo || 1);
         } else {
           setModoEditarReal(false);
         }
@@ -672,35 +660,21 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
 
       if (isNew && !fromScanner) {
         setProduct({
-          idProducto: '',
-          descripcion: '',
-          numLote: '',
-          cantExistencial: '',
-          fechaFabricacion: '',
-          fechaValidez: '',
-          fechaRecepcion: '',
-          cant_Nueva: '',
-          codigobarra: barcode || '',
-          nombresucursal: user?.sucursalNombre || '',
-          sucursal_destino: '',
-          ubicacion: '',
+          idProducto: '', descripcion: '', numLote: '', cantExistencial: '',
+          fechaFabricacion: '', fechaValidez: '', fechaRecepcion: '', cant_Nueva: '',
+          codigobarra: barcode || '', nombresucursal: user?.sucursalNombre || '',
+          sucursal_destino: '', ubicacion: '', multiplo: 1,
         });
 
-        if (barcode) {
-          await loadLotes(barcode, null, false);
-        } else {
-          setLotes([]);
-        }
+        if (barcode) await loadLotes(barcode, null, false, 1);
+        else setLotes([]);
 
         setModoEditarReal(false);
         setLoading(false);
         return;
       }
 
-      const existingTake = await getTomaInventarioByBarcodeAndUbicacion(
-        barcode,
-        ubicacion
-      );
+      const existingTake = await getTomaInventarioByBarcodeAndUbicacion(barcode, ubicacion);
 
       if (existingTake && existingTake.codigobarra) {
         setProduct({
@@ -709,67 +683,44 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
           numLote: existingTake.numLote || '',
           cantExistencial: existingTake.cantExistencial?.toString() || '',
           cant_Nueva: existingTake.cant_Nueva?.toString() || '',
-          fechaFabricacion: existingTake.fechaFabricacion
-            ? formatDate(existingTake.fechaFabricacion)
-            : '',
-          fechaValidez: existingTake.fechaValidez
-            ? formatDate(existingTake.fechaValidez)
-            : '',
-          fechaRecepcion: existingTake.fechaRecepcion
-            ? formatDate(existingTake.fechaRecepcion)
-            : '',
+          fechaFabricacion: existingTake.fechaFabricacion ? formatDate(existingTake.fechaFabricacion) : '',
+          fechaValidez: existingTake.fechaValidez ? formatDate(existingTake.fechaValidez) : '',
+          fechaRecepcion: existingTake.fechaRecepcion ? formatDate(existingTake.fechaRecepcion) : '',
           codigobarra: existingTake.codigobarra || barcode,
-          nombresucursal:
-            existingTake.nombresucursal || user?.sucursalNombre || '',
+          nombresucursal: existingTake.nombresucursal || user?.sucursalNombre || '',
           sucursal_destino: existingTake.sucursal_destino || '',
           ubicacion: existingTake.ubicacion || '',
+          multiplo: existingTake.multiplo || 1,
         });
 
         setModoEditarReal(true);
-        await loadLotes(existingTake.codigobarra || barcode, null, true);
+        await loadLotes(existingTake.codigobarra || barcode, null, true, existingTake.multiplo || 1);
       } else {
         Alert.alert('Error', 'No se encontró el producto');
-        if (navigation?.canGoBack?.()) {
-          navigation.goBack();
-        } else {
-          navigation?.navigate('Inventory', {
-            user,
-            inventarioActivo: invActivoParaVolver,
-          });
-        }
+        navigation.goBack();
       }
     } catch (error) {
       console.error('❌ Error en loadInitialData:', error);
-      Alert.alert('Error', 'No se pudo cargar la información');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleCantidadChange = (text, keyOrGroupKey) => {
-    const updater = (prev) =>
-      prev.map((l) =>
-        l.key === keyOrGroupKey || l.groupKey === keyOrGroupKey
-          ? { ...l, cantInput: text, isModified: true }
-          : l
-      );
-
-    if (esSucursalConTabs) {
-      if (tabActivo === 'ORVIT') setLotesOrvit(updater);
-      else setLotesQfAlmacen(updater);
-    } else {
-      setLotesUnicos(updater);
-    }
-    setLotes(updater);
+  const abrirModalEditar = (lote) => {
+    setLoteEditando(lote);
+    setInputCantidad(lote.cantInput || '');
+    setInputUbicacion(lote.ubicacionInput || '');
+    setModalEditarVisible(true);
   };
 
-  const handleUbicacionChange = (text, keyOrGroupKey) => {
+  const guardarModalEditar = () => {
     const updater = (prev) =>
-      prev.map((l) =>
-        l.key === keyOrGroupKey || l.groupKey === keyOrGroupKey
-          ? { ...l, ubicacionInput: text, isModified: true }
-          : l
-      );
+      prev.map((l) => {
+        if (l.key === loteEditando.key || l.groupKey === loteEditando.key) {
+          return { ...l, cantInput: inputCantidad, ubicacionInput: inputUbicacion, isModified: true };
+        }
+        return l;
+      });
 
     if (esSucursalConTabs) {
       if (tabActivo === 'ORVIT') setLotesOrvit(updater);
@@ -778,6 +729,7 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
       setLotesUnicos(updater);
     }
     setLotes(updater);
+    setModalEditarVisible(false);
   };
 
   const handleTabChange = (nuevoTab) => {
@@ -787,25 +739,16 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
     scrolledToLoteRef.current = false;
   };
 
-  const invActivoParaVolver =
-    inventarioActivo ||
-    (idaperturainventario
-      ? {
-          idaperturainventario,
-          idtipoalmacen: idtipoalmacen ?? null,
-          estado: 'INICIADO',
-          tipo: route.params?.tipoInventario || 'PARCIAL',
-          idsucursal_inventario: String(user?.sucursalId || ''),
-          nombre_sucursal_inventario: user?.sucursalNombre || '',
-          conteo_actual: conteoActual,
-        }
-      : undefined);
+  const invActivoParaVolver = inventarioActivo || (idaperturainventario ? {
+    idaperturainventario, idtipoalmacen: idtipoalmacen ?? null, estado: 'INICIADO',
+    tipo: route.params?.tipoInventario || 'PARCIAL',
+    idsucursal_inventario: String(user?.sucursalId || ''),
+    nombre_sucursal_inventario: user?.sucursalNombre || '', conteo_actual: conteoActual,
+  } : undefined);
 
   const handleSave = async () => {
     const lotesAGuardar = esSucursalConTabs
-      ? tabActivo === 'ORVIT'
-        ? lotesOrvit
-        : lotesQfAlmacen
+      ? tabActivo === 'ORVIT' ? lotesOrvit : lotesQfAlmacen
       : lotesUnicos;
 
     if (!lotesAGuardar || lotesAGuardar.length === 0) {
@@ -816,62 +759,34 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
     setSaving(true);
     let exitoTotal = true;
     const errores = [];
-
     let idAperturaParaEnviar = idaperturainventario;
 
     const sucursalDelTab = esSucursalConTabs
-      ? tabActivo === 'ORVIT'
-        ? SUCURSAL_ORVIT
-        : SUCURSAL_QF_ALMACEN
+      ? tabActivo === 'ORVIT' ? SUCURSAL_ORVIT : SUCURSAL_QF_ALMACEN
       : Number(user?.sucursalId || 0);
 
     const nombreSucursalDestino = esSucursalConTabs
-      ? tabActivo === 'ORVIT'
-        ? 'ALMACEN ORVIT'
-        : 'QF ALMACEN'
+      ? tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'QF ALMACEN'
       : user?.sucursalNombre || '';
 
     if (sucursalDelTab !== Number(user?.sucursalId)) {
       try {
         const estadoRes = await getInventarioEstado();
-        const listaInventarios = Array.isArray(estadoRes?.data)
-          ? estadoRes.data
-          : Array.isArray(estadoRes)
-          ? estadoRes
-          : [estadoRes];
-
-        const nombreSucursalBuscado =
-          tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'Q. F. ALMACEN';
+        const listaInventarios = Array.isArray(estadoRes?.data) ? estadoRes.data : Array.isArray(estadoRes) ? estadoRes : [estadoRes];
+        const nombreSucursalBuscado = tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'Q. F. ALMACEN';
 
         const inventarioCruzado = listaInventarios.find((inv) => {
           if (!inv) return false;
-          const estado = String(inv.estado || inv.Estado || '').toUpperCase();
-          if (estado !== 'INICIADO') return false;
-
-          const nombreInv = String(inv.nombre_sucursal_inventario || '')
-            .toUpperCase()
-            .trim();
+          if (String(inv.estado || inv.Estado || '').toUpperCase() !== 'INICIADO') return false;
+          const nombreInv = String(inv.nombre_sucursal_inventario || '').toUpperCase().trim();
           const nombreBuscado = nombreSucursalBuscado.toUpperCase().trim();
-
-          return (
-            nombreInv === nombreBuscado ||
-            nombreInv.includes(nombreBuscado) ||
-            nombreBuscado.includes(nombreInv)
-          );
+          return nombreInv === nombreBuscado || nombreInv.includes(nombreBuscado) || nombreBuscado.includes(nombreInv);
         });
 
         if (inventarioCruzado) {
-          idAperturaParaEnviar =
-            inventarioCruzado.idaperturainventario ||
-            inventarioCruzado.id ||
-            inventarioCruzado.IdAperturaInventario;
+          idAperturaParaEnviar = inventarioCruzado.idaperturainventario || inventarioCruzado.id || inventarioCruzado.IdAperturaInventario;
         } else {
-          Alert.alert(
-            '⛔ Inventario Cerrado',
-            `No se encontró un inventario activo en ${
-              tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'QF ALMACEN'
-            }.\n\nVerifica que el inventario esté abierto e "INICIADO".`
-          );
+          Alert.alert('⛔ Inventario Cerrado', `No se encontró un inventario activo en ${tabActivo === 'ORVIT' ? 'ALMACEN ORVIT' : 'QF ALMACEN'}.`);
           setSaving(false);
           return;
         }
@@ -883,134 +798,73 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
     }
 
     try {
-      if (modoEditarReal) {
-        const userIdActual = String(user?.id ?? '');
-        const usernameActual = String(user?.username ?? '').toUpperCase();
+      const lotesParaIterar = lotesAGuardar;
+      const userIdActual = String(user?.id ?? '');
+      const usernameActual = String(user?.username ?? '').toUpperCase();
 
-        for (const lote of lotesAGuardar) {
-          const cantInputStr = String(lote.cantInput ?? '').trim();
-          const tieneCantidad =
-            cantInputStr !== '' && !isNaN(parseFloat(cantInputStr));
+      for (const lote of lotesParaIterar) {
+        const cantInputStr = String(lote.cantInput ?? '').trim();
+        const tieneCantidad = cantInputStr !== '';
 
-          if (!tieneCantidad && !lote.tieneRegistroPropio) {
-            continue;
-          }
+        if (modoEditarReal && !tieneCantidad && !lote.tieneRegistroPropio) {
+          continue;
+        }
 
-          // 🆕 Solo eliminar filas del MISMO conteo y del usuario actual
-          let idsAEliminar = [];
-
+        if (modoEditarReal) {
           const idsDelUsuarioMismoConteo = (lote.subLotes || [])
             .filter((sub) => {
               const conteoSub = Number(sub.conteo || 1);
-              const idSub = String(
-                sub.autorOriginal?.idEmpleado ?? sub.autorOriginal?.idusuario ?? ''
-              );
-              const userSub = String(
-                sub.autorOriginal?.usuarioRegistro ?? ''
-              ).toUpperCase();
-              const esDelUsuario =
-                (userIdActual && idSub === userIdActual) ||
-                (usernameActual && userSub === usernameActual);
+              const idSub = String(sub.autorOriginal?.idEmpleado ?? sub.autorOriginal?.idusuario ?? '');
+              const userSub = String(sub.autorOriginal?.usuarioRegistro ?? '').toUpperCase();
+              const esDelUsuario = (userIdActual && idSub === userIdActual) || (usernameActual && userSub === usernameActual);
               return esDelUsuario && conteoSub === conteoActual;
             })
             .map((sub) => sub.idTomaInventario)
             .filter(Boolean);
 
-          idsAEliminar = idsDelUsuarioMismoConteo;
-
-          for (const id of idsAEliminar) {
-            try {
-              await eliminarTomaInventario(id);
-            } catch (errDel) {
-              console.error('   ❌ Error eliminando:', id, errDel);
-            }
-          }
-
-          const cantNueva = tieneCantidad ? parseFloat(cantInputStr) : 0;
-          const ubicacionLote =
-            lote.ubicacionInput && lote.ubicacionInput.trim() !== ''
-              ? lote.ubicacionInput.trim()
-              : '-';
-
-          const payload = {
-            codigobarra: product.codigobarra,
-            descripcion: product.descripcion,
-            numLote: lote.numeroLote,
-            cantExistencial: lote.cantidadExistencial,
-            fechaFabricacion:
-              lote.fechaFabricacion || product.fechaFabricacion || '',
-            fechaValidez: lote.fechaValidez || product.fechaValidez || '',
-            fechaRecepcion:
-              lote.fechaRecepcion || product.fechaRecepcion || '',
-            idProducto: product.idProducto,
-            nombresucursal: lote.nombresucursal || product.nombresucursal,
-            idsucursal: sucursalDelTab,
-            idsucursal_destino: sucursalDelTab,
-            sucursal_destino: nombreSucursalDestino,
-            ubicacion: ubicacionLote,
-            cant_Nueva: cantNueva,
-          };
-
-          console.log('🔍 [Edit → API] enviando conteoActual =', conteoActual);
-
-          const res = await insertTomaInventario(
-            payload,
-            user,
-            idAperturaParaEnviar,
-            conteoActual
-          );
-
-          const isSuccess = res?.Success === 1 || res?.success === true;
-          const mensaje = res?.Message || res?.message || 'Error';
-
-          if (!isSuccess && !mensaje.includes('Ya existe el código de barras')) {
-            exitoTotal = false;
-            errores.push(`Lote ${lote.numeroLote}: ${mensaje}`);
+          for (const id of idsDelUsuarioMismoConteo) {
+            try { await eliminarTomaInventario(id); } catch (errDel) {}
           }
         }
-      } else {
-        for (const lote of lotesAGuardar) {
-          const cantNueva =
-            lote.cantInput !== '' && !isNaN(parseFloat(lote.cantInput))
-              ? parseFloat(lote.cantInput)
-              : 0;
-          const ubicacionLote =
-            lote.ubicacionInput && lote.ubicacionInput.trim() !== ''
-              ? lote.ubicacionInput.trim()
-              : '-';
 
-          const payload = {
-            codigobarra: product.codigobarra,
-            descripcion: product.descripcion,
-            numLote: lote.numeroLote,
-            cantExistencial: lote.cantidadExistencial,
-            fechaFabricacion:
-              lote.fechaFabricacion || product.fechaFabricacion || '',
-            fechaValidez: lote.fechaValidez || product.fechaValidez || '',
-            fechaRecepcion:
-              lote.fechaRecepcion || product.fechaRecepcion || '',
-            idProducto: product.idProducto,
-            nombresucursal: lote.nombresucursal || product.nombresucursal,
-            idsucursal: sucursalDelTab,
-            idsucursal_destino: sucursalDelTab,
-            sucursal_destino: nombreSucursalDestino,
-            ubicacion: ubicacionLote,
-            cant_Nueva: cantNueva,
-          };
+        let cantNuevaFinal = 0;
+        const multiploProducto = Number(product.multiplo) || 1;
 
-          console.log('🔍 [Edit → API] enviando conteoActual =', conteoActual);
+        if (cantInputStr.toUpperCase().includes('F')) {
+          const partes = cantInputStr.toUpperCase().split('F');
+          const cajas = parseFloat(partes[0]) || 0;
+          const sueltas = parseFloat(partes[1]) || 0;
+          cantNuevaFinal = (cajas * multiploProducto) + sueltas;
+        } else {
+          const cantIngresada = parseFloat(cantInputStr) || 0;
+          cantNuevaFinal = cantIngresada * multiploProducto;
+        }
 
-          const res = await insertTomaInventario(
-            payload,
-            user,
-            idAperturaParaEnviar,
-            conteoActual
-          );
+        const ubicacionLote = lote.ubicacionInput && lote.ubicacionInput.trim() !== '' ? lote.ubicacionInput.trim() : '-';
 
-          const isSuccess = res?.Success === 1 || res?.success === true;
+        const payload = {
+          codigobarra: product.codigobarra,
+          descripcion: product.descripcion,
+          numLote: lote.numeroLote,
+          cantExistencial: lote.cantidadExistencial,
+          fechaFabricacion: lote.fechaFabricacion || product.fechaFabricacion || '',
+          fechaValidez: lote.fechaValidez || product.fechaValidez || '',
+          fechaRecepcion: lote.fechaRecepcion || product.fechaRecepcion || '',
+          idProducto: product.idProducto,
+          nombresucursal: lote.nombresucursal || product.nombresucursal,
+          idsucursal: sucursalDelTab,
+          idsucursal_destino: sucursalDelTab,
+          sucursal_destino: nombreSucursalDestino,
+          ubicacion: ubicacionLote,
+          cant_Nueva: cantNuevaFinal,
+          idtipoalmacen: lote.idalmacen || null, 
+        };
+
+        const res = await insertTomaInventario(payload, user, idAperturaParaEnviar, conteoActual);
+
+        if (!(res?.Success === 1 || res?.success === true)) {
           const mensaje = res?.Message || res?.message || 'Error';
-
-          if (!isSuccess && !mensaje.includes('Ya existe el código de barras')) {
+          if (!mensaje.includes('Ya existe el código de barras')) {
             exitoTotal = false;
             errores.push(`Lote ${lote.numeroLote}: ${mensaje}`);
           }
@@ -1019,16 +873,9 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
 
       if (exitoTotal) {
         Alert.alert('✅ Éxito', `Producto(s) registrado(s) correctamente en el conteo ${conteoActual}`);
-        navigation.navigate('Inventory', {
-          user,
-          actualizarLista: true,
-          inventarioActivo: invActivoParaVolver,
-        });
+        navigation.navigate('Inventory', { user, actualizarLista: true, inventarioActivo: invActivoParaVolver });
       } else {
-        Alert.alert(
-          '⚠️ Advertencia',
-          'Algunos lotes no pudieron guardarse:\n' + errores.join('\n')
-        );
+        Alert.alert('⚠️ Advertencia', 'Algunos lotes no pudieron guardarse:\n' + errores.join('\n'));
       }
     } catch (error) {
       console.error('❌ Error al guardar:', error);
@@ -1038,12 +885,9 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
     }
   };
 
- const handleCancel = () => {
-  navigation.navigate('Inventory', {
-    user,
-    inventarioActivo: invActivoParaVolver,
-  });
-};
+  const handleCancel = () => {
+    navigation.navigate('Inventory', { user, inventarioActivo: invActivoParaVolver });
+  };
 
   const formatFechaValidez = (fecha) => {
     if (!fecha) return null;
@@ -1061,9 +905,7 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
         const yyyy = d.getFullYear();
         return `${dd}/${mm}/${yyyy}`;
       }
-    } catch (e) {
-      console.log('Error formateando fecha validez:', e);
-    }
+    } catch (e) {}
     return String(fecha);
   };
 
@@ -1079,16 +921,13 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
   const esLoteEscaneado = (lote) => {
     return (
       loteEscaneadoInfo &&
-      String(lote.numeroLote).trim().toUpperCase() ===
-        String(loteEscaneadoInfo.numLote).trim().toUpperCase() &&
-      normalizarFecha(lote.fechaRecepcion) ===
-        normalizarFecha(loteEscaneadoInfo.fechaRecepcion)
+      String(lote.numeroLote).trim().toUpperCase() === String(loteEscaneadoInfo.numLote).trim().toUpperCase() &&
+      normalizarFecha(lote.fechaRecepcion) === normalizarFecha(loteEscaneadoInfo.fechaRecepcion)
     );
   };
 
   const lotesFiltrados = lotesAMostrar.filter((lote) => {
     if (esLoteEscaneado(lote)) return true;
-
     const cantExistencial = parseFloat(lote.cantidadExistencial) || 0;
     if (filtroCantidad === 'CON_CANTIDAD') return cantExistencial > 0;
     if (filtroCantidad === 'SIN_CANTIDAD') return cantExistencial <= 0;
@@ -1110,20 +949,14 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
 
     if (!rowRef || !scrollRef || !cardRef) return;
 
-    rowRef.measureLayout(
-      cardRef,
-      (x, y) => {
-        cardRef.measureLayout(
-          scrollRef,
-          (cx, cy) => {
+    rowRef.measureLayout(cardRef, (x, y) => {
+        cardRef.measureLayout(scrollRef, (cx, cy) => {
             const targetY = Math.max(0, cy + y - 80);
             scrollRef.scrollTo({ y: targetY, animated: true });
             scrolledToLoteRef.current = true;
-          },
-          () => {}
+          }, () => {}
         );
-      },
-      () => {}
+      }, () => {}
     );
   }, [lotesFiltrados, fromScanner, loteEscaneadoInfo, tabActivo]);
 
@@ -1137,21 +970,13 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
   }
 
   const isTabLoading = esSucursalConTabs
-    ? tabActivo === 'ORVIT'
-      ? loadingTabOrvit
-      : loadingTabQf
+    ? tabActivo === 'ORVIT' ? loadingTabOrvit : loadingTabQf
     : loadingTabUnico;
 
   return (
     <ScrollView ref={scrollViewRef} style={styles.container}>
       <Text style={styles.title}>
-        {modoEditarReal
-          ? `✏️ Editar Producto (Conteo ${conteoActual})`
-          : fromScanner
-          ? `📷 Nuevo Producto (Conteo ${conteoActual})`
-          : isNew
-          ? `📝 Nuevo Producto (Conteo ${conteoActual})`
-          : `✏️ Editar Producto (Conteo ${conteoActual})`}
+        {modoEditarReal ? `✏️ Editar Producto (Conteo ${conteoActual})` : fromScanner ? `📷 Nuevo Producto (Conteo ${conteoActual})` : isNew ? `📝 Nuevo Producto (Conteo ${conteoActual})` : `✏️ Editar Producto (Conteo ${conteoActual})`}
       </Text>
 
       <View style={styles.badgeContainer}>
@@ -1169,13 +994,7 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
         <TextInput style={[styles.input, styles.disabledInput]} value={product.sucursal_destino} editable={false} />
 
         <Text style={styles.label}>📝 Descripción *</Text>
-        <TextInput
-          style={[styles.input, styles.textArea]}
-          value={product.descripcion}
-          onChangeText={(text) => setProduct({ ...product, descripcion: text })}
-          multiline
-          numberOfLines={3}
-        />
+        <TextInput style={[styles.input, styles.textArea]} value={product.descripcion} onChangeText={(text) => setProduct({ ...product, descripcion: text })} multiline numberOfLines={3} />
 
         <Text style={styles.label}>🔢 Número de Lote (del producto escaneado)</Text>
         <TextInput style={[styles.input, styles.disabledInput]} value={product.numLote} editable={false} />
@@ -1183,28 +1002,13 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
         <Text style={styles.sectionTitle}>📅 Información adicional (opcional)</Text>
 
         <Text style={styles.label}>🏭 Fecha de Fabricación</Text>
-        <TextInput
-          style={styles.input}
-          value={product.fechaFabricacion}
-          onChangeText={(text) => setProduct({ ...product, fechaFabricacion: text })}
-          placeholder="YYYY-MM-DD"
-        />
+        <TextInput style={styles.input} value={product.fechaFabricacion} onChangeText={(text) => setProduct({ ...product, fechaFabricacion: text })} placeholder="YYYY-MM-DD" />
 
         <Text style={styles.label}>⏰ Fecha de Validez</Text>
-        <TextInput
-          style={styles.input}
-          value={product.fechaValidez}
-          onChangeText={(text) => setProduct({ ...product, fechaValidez: text })}
-          placeholder="YYYY-MM-DD"
-        />
+        <TextInput style={styles.input} value={product.fechaValidez} onChangeText={(text) => setProduct({ ...product, fechaValidez: text })} placeholder="YYYY-MM-DD" />
 
         <Text style={styles.label}>📅 Fecha de Recepción</Text>
-        <TextInput
-          style={styles.input}
-          value={product.fechaRecepcion}
-          onChangeText={(text) => setProduct({ ...product, fechaRecepcion: text })}
-          placeholder="YYYY-MM-DD"
-        />
+        <TextInput style={styles.input} value={product.fechaRecepcion} onChangeText={(text) => setProduct({ ...product, fechaRecepcion: text })} placeholder="YYYY-MM-DD" />
       </View>
 
       <View ref={tableCardRef} style={styles.tableCard}>
@@ -1212,58 +1016,36 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
 
         {(fromScanner || modoEditarReal) && esSucursalConTabs && (
           <View style={{ flexDirection: 'row', backgroundColor: '#e0e0e0', borderRadius: 8, overflow: 'hidden', marginBottom: 12 }}>
-            <TouchableOpacity
-              style={{ flex: 1, paddingVertical: 10, alignItems: 'center', backgroundColor: tabActivo === 'ORVIT' ? '#3498db' : 'transparent' }}
-              onPress={() => handleTabChange('ORVIT')}
-            >
-              <Text style={{ fontSize: 12, fontWeight: 'bold', color: tabActivo === 'ORVIT' ? '#fff' : '#7f8c8d' }}>
-                🏬 ORVIT ({lotesOrvit.length})
-              </Text>
+            <TouchableOpacity style={{ flex: 1, paddingVertical: 10, alignItems: 'center', backgroundColor: tabActivo === 'ORVIT' ? '#3498db' : 'transparent' }} onPress={() => handleTabChange('ORVIT')}>
+              <Text style={{ fontSize: 12, fontWeight: 'bold', color: tabActivo === 'ORVIT' ? '#fff' : '#7f8c8d' }}>🏬 ORVIT ({lotesOrvit.length})</Text>
             </TouchableOpacity>
-
-            <TouchableOpacity
-              style={{ flex: 1, paddingVertical: 10, alignItems: 'center', backgroundColor: tabActivo === 'QF_ALMACEN' ? '#3498db' : 'transparent' }}
-              onPress={() => handleTabChange('QF_ALMACEN')}
-            >
-              <Text style={{ fontSize: 12, fontWeight: 'bold', color: tabActivo === 'QF_ALMACEN' ? '#fff' : '#7f8c8d' }}>
-                🏬 QF ALMACEN ({lotesQfAlmacen.length})
-              </Text>
+            <TouchableOpacity style={{ flex: 1, paddingVertical: 10, alignItems: 'center', backgroundColor: tabActivo === 'QF_ALMACEN' ? '#3498db' : 'transparent' }} onPress={() => handleTabChange('QF_ALMACEN')}>
+              <Text style={{ fontSize: 12, fontWeight: 'bold', color: tabActivo === 'QF_ALMACEN' ? '#fff' : '#7f8c8d' }}>🏬 QF ALMACEN ({lotesQfAlmacen.length})</Text>
             </TouchableOpacity>
           </View>
         )}
 
         <View style={styles.filterContainer}>
-          <TouchableOpacity
-            style={[styles.filterTab, filtroCantidad === 'CON_CANTIDAD' && styles.filterTabActive]}
-            onPress={() => setFiltroCantidad('CON_CANTIDAD')}
-          >
+          <TouchableOpacity style={[styles.filterTab, filtroCantidad === 'CON_CANTIDAD' && styles.filterTabActive]} onPress={() => setFiltroCantidad('CON_CANTIDAD')}>
             <Text style={[styles.filterTabText, filtroCantidad === 'CON_CANTIDAD' && styles.filterTabTextActive]}>Con cantidad</Text>
           </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.filterTab, filtroCantidad === 'SIN_CANTIDAD' && styles.filterTabActive]}
-            onPress={() => setFiltroCantidad('SIN_CANTIDAD')}
-          >
+          <TouchableOpacity style={[styles.filterTab, filtroCantidad === 'SIN_CANTIDAD' && styles.filterTabActive]} onPress={() => setFiltroCantidad('SIN_CANTIDAD')}>
             <Text style={[styles.filterTabText, filtroCantidad === 'SIN_CANTIDAD' && styles.filterTabTextActive]}>Sin Cantidad</Text>
           </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.filterTab, filtroCantidad === 'TODOS' && styles.filterTabActive]}
-            onPress={() => setFiltroCantidad('TODOS')}
-          >
+          <TouchableOpacity style={[styles.filterTab, filtroCantidad === 'TODOS' && styles.filterTabActive]} onPress={() => setFiltroCantidad('TODOS')}>
             <Text style={[styles.filterTabText, filtroCantidad === 'TODOS' && styles.filterTabTextActive]}>Todos</Text>
           </TouchableOpacity>
         </View>
 
         <View style={styles.tableHeader}>
-  <Text style={[styles.headerCell, styles.colLote]}>Lote</Text>
-  <Text style={[styles.headerCell, styles.colCantidad]}>Cant.</Text>
-  <Text style={[styles.headerCell, styles.colUbicacion]}>Ubicación</Text>
-  <Text style={[styles.headerCell, styles.colNoEdit]}>C1</Text>
-  <Text style={[styles.headerCell, styles.colNoEdit]}>C2</Text>
-  <Text style={[styles.headerCell, styles.colNoEdit]}>C3</Text>
-  <Text style={[styles.headerCell, styles.colNoEdit]}>Ubic. Agrup.</Text>
-</View>
+          <Text style={[styles.headerCell, styles.colLote]}>Lote</Text>
+          <Text style={[styles.headerCell, styles.colCantidad]}>Cant.</Text>
+          <Text style={[styles.headerCell, styles.colUbicacion]}>Ubicación</Text>
+          <Text style={[styles.headerCell, styles.colNoEdit]}>C1</Text>
+          <Text style={[styles.headerCell, styles.colNoEdit]}>C2</Text>
+          <Text style={[styles.headerCell, styles.colNoEdit]}>C3</Text>
+          <Text style={[styles.headerCell, styles.colNoEdit]}>Ubic. Agrup.</Text>
+        </View>
 
         {loadingLotes || isTabLoading ? (
           <View style={styles.emptyTable}>
@@ -1273,20 +1055,10 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
         ) : lotesFiltrados.length === 0 ? (
           <View style={styles.emptyTable}>
             <Text style={styles.emptyTableText}>
-              {lotesAMostrar.length === 0
-                ? 'No se encontraron lotes para este producto en el almacén seleccionado'
-                : filtroCantidad === 'CON_CANTIDAD'
-                ? 'No hay lotes con cantidad > 0'
-                : filtroCantidad === 'SIN_CANTIDAD'
-                ? 'No hay lotes con cantidad en 0'
-                : 'Sin lotes para mostrar'}
+              {lotesAMostrar.length === 0 ? 'No se encontraron lotes para este producto' : filtroCantidad === 'CON_CANTIDAD' ? 'No hay lotes con cantidad > 0' : filtroCantidad === 'SIN_CANTIDAD' ? 'No hay lotes con cantidad en 0' : 'Sin lotes para mostrar'}
             </Text>
-
             {lotesAMostrar.length === 0 && (
-              <TouchableOpacity
-                style={styles.volverButton}
-                onPress={() => navigation.navigate('Inventory', { user, inventarioActivo: invActivoParaVolver })}
-              >
+              <TouchableOpacity style={styles.volverButton} onPress={() => navigation.navigate('Inventory', { user, inventarioActivo: invActivoParaVolver })}>
                 <Text style={styles.volverButtonText}>← Volver al inventario</Text>
               </TouchableOpacity>
             )}
@@ -1295,16 +1067,10 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
           lotesFiltrados.map((lote, index) => {
             const esElLoteEscaneado = esLoteEscaneado(lote);
             const rowKey = lote.key || lote.groupKey;
-
-            const cantAgrupada =
-              lote.totalRegistrado !== undefined && lote.totalRegistrado > 0
-                ? lote.totalRegistrado
-                : 0;
-
             const ubicAgrupada = lote.ubicacionAgrupada || '-';
 
             return (
-              <View
+              <TouchableOpacity
                 key={rowKey}
                 ref={(ref) => { loteRowRefs.current[rowKey] = ref; }}
                 style={[
@@ -1312,6 +1078,8 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
                   index % 2 === 1 && styles.tableRowAlt,
                   esElLoteEscaneado && styles.tableRowHighlight,
                 ]}
+                onPress={() => abrirModalEditar(lote)}
+                activeOpacity={0.7}
               >
                 <View style={styles.colLote}>
                   <Text style={[styles.loteText, esElLoteEscaneado && { color: '#155724' }]}>
@@ -1323,50 +1091,43 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
                 </View>
 
                 <View style={styles.colCantidad}>
-                  <TextInput
-                    style={[styles.ajustarInput, esElLoteEscaneado && styles.ajustarInputHighlight]}
-                    value={lote.cantInput}
-                    onChangeText={(text) => handleCantidadChange(text, lote.key || lote.groupKey)}
-                    placeholder="0"
-                    placeholderTextColor="#bbb"
-                    keyboardType="numeric"
-                  />
+                  <Text style={[styles.ajustarInput, esElLoteEscaneado && styles.ajustarInputHighlight, { textAlignVertical: 'center', paddingTop: 5 }]}>
+                    {lote.cantInput || '0'}
+                  </Text>
+                  {product.multiplo > 1 && (
+                    <Text style={{ fontSize: 9, color: '#7f8c8d', textAlign: 'center', marginTop: 2 }}>
+                      x{product.multiplo}
+                    </Text>
+                  )}
                 </View>
 
                 <View style={styles.colUbicacion}>
-                  <TextInput
-                    style={styles.ubicacionInputLote}
-                    value={lote.ubicacionInput}
-                    onChangeText={(text) => handleUbicacionChange(text, lote.key || lote.groupKey)}
-                    placeholder="-"
-                    placeholderTextColor="#bbb"
-                  />
+                  <Text style={styles.ubicacionInputLote}>
+                    {lote.ubicacionInput || '-'}
+                  </Text>
                 </View>
 
-          <View style={styles.colNoEdit}>
-  <Text style={[styles.noEditText, styles.totalText]}>
-    {lote.conteosPorLote?.[1] || 0}
-  </Text>
-</View>
-
-<View style={styles.colNoEdit}>
-  <Text style={[styles.noEditText, styles.totalText]}>
-    {lote.conteosPorLote?.[2] || 0}
-  </Text>
-</View>
-
-<View style={styles.colNoEdit}>
-  <Text style={[styles.noEditText, styles.totalText]}>
-    {lote.conteosPorLote?.[3] || 0}
-  </Text>
-</View>
-
-<View style={styles.colNoEdit}>
-  <Text style={styles.noEditText}>
-    {ubicAgrupada}
-  </Text>
-</View>
-              </View>
+                <View style={styles.colNoEdit}>
+                  <Text style={[styles.noEditText, styles.totalText]}>
+                    {lote.conteosPorLote?.[1] || 0}
+                  </Text>
+                </View>
+                <View style={styles.colNoEdit}>
+                  <Text style={[styles.noEditText, styles.totalText]}>
+                    {lote.conteosPorLote?.[2] || 0}
+                  </Text>
+                </View>
+                <View style={styles.colNoEdit}>
+                  <Text style={[styles.noEditText, styles.totalText]}>
+                    {lote.conteosPorLote?.[3] || 0}
+                  </Text>
+                </View>
+                <View style={styles.colNoEdit}>
+                  <Text style={styles.noEditText}>
+                    {ubicAgrupada}
+                  </Text>
+                </View>
+              </TouchableOpacity>
             );
           })
         )}
@@ -1384,7 +1145,6 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
         <TouchableOpacity style={[styles.button, styles.cancelButton]} onPress={handleCancel}>
           <Text style={styles.buttonText}>Cancelar</Text>
         </TouchableOpacity>
-
         <TouchableOpacity style={[styles.button, styles.saveButton]} onPress={handleSave} disabled={saving}>
           <Text style={styles.buttonText}>
             {saving ? 'Guardando...' : `💾 Guardar (Conteo ${conteoActual})`}
@@ -1393,6 +1153,53 @@ grupo.cantidadExistencial = Math.max(grupo.cantidadExistencial || 0, cantExistRe
       </View>
 
       <View style={styles.bottomSpace} />
+
+      <Modal visible={modalEditarVisible} transparent={true} animationType="fade" onRequestClose={() => setModalEditarVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>Editar Lote</Text>
+            <Text style={{ textAlign: 'center', marginBottom: 10, color: '#64748b', fontWeight: 'bold' }}>{loteEditando?.numeroLote}</Text>
+
+            <Text style={styles.label}>Cantidad (Ej: 1F4):</Text>
+            <TextInput
+              style={styles.modalInput}
+              value={inputCantidad}
+              onChangeText={(text) => {
+                const esPT = Number(inventarioActivo?.idtipoalmacen || idtipoalmacen) === ALMACEN_PRODUCTO_TERMINADO;
+                setInputCantidad(esPT ? text.toUpperCase() : text.replace(/[^0-9.]/g, ''));
+              }}
+              placeholder="0"
+              autoFocus
+              keyboardType={Number(inventarioActivo?.idtipoalmacen || idtipoalmacen) === ALMACEN_PRODUCTO_TERMINADO ? "default" : "numeric"}
+            />
+
+            <Text style={styles.label}>Ubicación:</Text>
+            <TextInput
+              style={styles.modalInput}
+              value={inputUbicacion}
+              onChangeText={setInputUbicacion}
+              placeholder="-"
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 20 }}>
+              <TouchableOpacity style={[styles.button, { backgroundColor: '#95a5a6', flex: 1 }]} onPress={() => setModalEditarVisible(false)}>
+                <Text style={styles.buttonText}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.button, { backgroundColor: '#27ae60', flex: 1 }]} onPress={guardarModalEditar}>
+                <Text style={styles.buttonText}>Aceptar</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* 👇 OVERLAY AL GUARDAR */}
+      <LoadingOverlay
+        visible={saving}
+        texto="Guardando producto..."
+        segundos={procesandoSegundos}
+      />
+
     </ScrollView>
   );
 }
@@ -1406,7 +1213,6 @@ const styles = StyleSheet.create({
   badgeText: { color: '#fff', fontSize: 14, fontWeight: 'bold' },
   card: { backgroundColor: '#fff', borderRadius: 10, padding: 15, marginBottom: 20, elevation: 2 },
   label: { fontSize: 14, fontWeight: 'bold', color: '#2c3e50', marginTop: 10, marginBottom: 5 },
-  requiredLabel: { color: '#e74c3c' },
   sectionTitle: { fontSize: 16, fontWeight: 'bold', color: '#2c3e50', marginTop: 20, marginBottom: 10, paddingBottom: 5, borderBottomWidth: 1, borderBottomColor: '#ddd' },
   input: { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, padding: 12, fontSize: 16, backgroundColor: '#fff' },
   disabledInput: { backgroundColor: '#f5f5f5', color: '#999' },
@@ -1446,4 +1252,42 @@ const styles = StyleSheet.create({
   cancelButton: { backgroundColor: '#95a5a6' },
   buttonText: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
   bottomSpace: { height: 30 },
+
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' },
+  modalContent: { backgroundColor: '#fff', borderRadius: 12, padding: 20, width: '85%', elevation: 5 },
+  modalTitle: { fontSize: 18, fontWeight: 'bold', color: '#2c3e50', textAlign: 'center', marginBottom: 5 },
+  modalInput: { borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, padding: 10, fontSize: 16, marginBottom: 15 },
+
+  // 👇 ESTILOS DEL OVERLAY
+  loadingOverlay: {
+    position: 'absolute',
+    top: 0, left: 0, right: 0, bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 9999,
+    elevation: 9999,
+  },
+  loadingCard: {
+    backgroundColor: '#fff',
+    padding: 25,
+    borderRadius: 14,
+    alignItems: 'center',
+    minWidth: 220,
+    maxWidth: '80%',
+    elevation: 10,
+  },
+  loadingTitle: {
+    marginTop: 12,
+    fontSize: 15,
+    fontWeight: 'bold',
+    color: '#2c3e50',
+    textAlign: 'center',
+  },
+  loadingTimer: {
+    marginTop: 8,
+    fontSize: 14,
+    color: '#7f8c8d',
+    fontWeight: '600',
+  },
 });

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, FlatList, TouchableOpacity, StyleSheet, Alert, Modal,BackHandler  } from 'react-native';
+import { View, Text, FlatList, TouchableOpacity, StyleSheet, Alert, Modal, BackHandler, ActivityIndicator } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as XLSX from 'xlsx';
@@ -18,6 +18,38 @@ import { useFocusEffect } from '@react-navigation/native';
 
 const ID_SUCURSAL_CENTRAL = '18';
 const ID_ALMACEN_LAB_CENTRAL = '100';
+const ID_ALMACEN_PRODUCTO_TERMINADO = '131'; // 👈 PT
+
+// 👇 OVERLAY
+function LoadingOverlay({ visible, texto, segundos, progreso }) {
+  if (!visible) return null;
+  const mm = String(Math.floor(segundos / 60)).padStart(2, '0');
+  const ss = String(segundos % 60).padStart(2, '0');
+  const porcentaje =
+    progreso && progreso.total > 0
+      ? Math.min(100, Math.round((progreso.actual / progreso.total) * 100))
+      : null;
+
+  return (
+    <View style={styles.loadingOverlay}>
+      <View style={styles.loadingCard}>
+        <ActivityIndicator size="large" color="#3498db" />
+        <Text style={styles.loadingTitle}>{texto || 'Procesando...'}</Text>
+        <Text style={styles.loadingTimer}>⏱️ {mm}:{ss}</Text>
+        {porcentaje !== null && (
+          <>
+            <View style={styles.progressBarBg}>
+              <View style={[styles.progressBarFill, { width: `${porcentaje}%` }]} />
+            </View>
+            <Text style={styles.loadingProgress}>
+              {progreso.actual} / {progreso.total} ({porcentaje}%)
+            </Text>
+          </>
+        )}
+      </View>
+    </View>
+  );
+}
 
 export default function InventoryScreen({ navigation, route }) {
   const [items, setItems] = useState([]);
@@ -35,21 +67,23 @@ export default function InventoryScreen({ navigation, route }) {
   const [productosReconteo, setProductosReconteo] = useState([]);
 
   const [almacenes, setAlmacenes] = useState([]);
-  const [almacenSeleccionado, setAlmacenSeleccionado] = useState(null);
+  const [almacenesSeleccionados, setAlmacenesSeleccionados] = useState([]);
   const [cargandoAlmacenes, setCargandoAlmacenes] = useState(false);
   const [modalAlmacenVisible, setModalAlmacenVisible] = useState(false);
 
   const [productosExpandidos, setProductosExpandidos] = useState({});
   const [adminPanelExpanded, setAdminPanelExpanded] = useState(true);
 
+  const [procesando, setProcesando] = useState(false);
+  const [procesandoTexto, setProcesandoTexto] = useState('');
+  const [procesandoSegundos, setProcesandoSegundos] = useState(0);
+  const [procesandoProgreso, setProcesandoProgreso] = useState(null);
+
   const user = route.params?.user;
   const inventarioActivoRaw = route.params?.inventarioActivo;
   const inventarioActivo = Array.isArray(inventarioActivoRaw)
     ? inventarioActivoRaw[0]
     : inventarioActivoRaw;
-
-  console.log('🏬 inventarioActivo FINAL:', JSON.stringify(inventarioActivo, null, 2));
-  console.log('🏬 conteo_actual del inventario:', inventarioActivo?.conteo_actual);
 
   const idSucursalInventario =
     inventarioActivo?.idsucursal_inventario ??
@@ -71,12 +105,28 @@ export default function InventoryScreen({ navigation, route }) {
     return valor === 1 || valor === true || valor === '1' || valor === 'true';
   };
 
-  // 🆕 SIEMPRE usa el conteo del inventario activo
+  // Alias para el primer seleccionado (compatibilidad)
+  const almacenSeleccionado = almacenesSeleccionados[0] || null;
+
   useEffect(() => {
     const nuevoConteo = Number(inventarioActivo?.conteo_actual || 1);
-    console.log('🔍 [Inventory] sincronizando conteoActual =', nuevoConteo);
     setConteoActual(nuevoConteo);
   }, [inventarioActivo]);
+
+  useEffect(() => {
+    let interval = null;
+    if (procesando) {
+      setProcesandoSegundos(0);
+      interval = setInterval(() => {
+        setProcesandoSegundos((s) => s + 1);
+      }, 1000);
+    } else {
+      setProcesandoSegundos(0);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [procesando]);
 
   const cargarEstadoInventario = () => {
     if (inventarioActivo) {
@@ -107,19 +157,19 @@ export default function InventoryScreen({ navigation, route }) {
           const labCentral = lista.find((a) => String(a.idAlmacen) === ID_ALMACEN_LAB_CENTRAL);
           if (labCentral) {
             setAlmacenes([labCentral]);
-            setAlmacenSeleccionado(labCentral);
+            setAlmacenesSeleccionados([labCentral]);
           } else {
             setAlmacenes([]);
-            setAlmacenSeleccionado(null);
+            setAlmacenesSeleccionados([]);
             Alert.alert('⚠️ Almacén LAB CENTRAL no disponible', 'La sucursal Central requiere el almacén LAB CENTRAL (ID 100).');
           }
         } else {
           const listaSinLabCentral = lista.filter((a) => String(a.idAlmacen) !== ID_ALMACEN_LAB_CENTRAL);
           setAlmacenes(listaSinLabCentral);
           const primerHabilitado = listaSinLabCentral.find((a) => estaHabilitado(a));
-          if (primerHabilitado) setAlmacenSeleccionado(primerHabilitado);
-          else if (listaSinLabCentral.length > 0) setAlmacenSeleccionado(listaSinLabCentral[0]);
-          else setAlmacenSeleccionado(null);
+          if (primerHabilitado) setAlmacenesSeleccionados([primerHabilitado]);
+          else if (listaSinLabCentral.length > 0) setAlmacenesSeleccionados([listaSinLabCentral[0]]);
+          else setAlmacenesSeleccionados([]);
         }
       } catch (e) {
         console.error('Error cargando almacenes:', e);
@@ -147,20 +197,12 @@ export default function InventoryScreen({ navigation, route }) {
       try {
         const lista = await getProductosReconteo(id, conteoActual, user?.id, isAdmin);
         setProductosReconteo(lista);
-        console.log(`🔁 Pendientes conteo ${conteoActual}:`, lista.length);
       } catch (e) {
-        console.log('Error cargando reconteo:', e);
         setProductosReconteo([]);
       }
     };
     cargar();
   }, [conteoActual, inventarioActivo, user, isAdmin]);
-
-
-  
-
-
-  
 
   const loadProducts = async () => {
     setIsLoading(true);
@@ -196,7 +238,6 @@ export default function InventoryScreen({ navigation, route }) {
         if (!codigo) return;
 
         const cantNueva = parseFloat(prod.cant_Nueva) || 0;
-
         const numLote = prod.numLote || 'N/A';
         const ubicacion = prod.ubicacion || '-';
         const conteoFila = Number(prod.conteo || 1);
@@ -215,24 +256,29 @@ export default function InventoryScreen({ navigation, route }) {
             idproducto: prod.idProducto || 0,
             idaperturainventario: prod.idaperturainventario,
             cantidad_nueva: 0,
-            cantExistencial: 0,    
+            cantExistencial: 0,
             lotes: [],
             ubicaciones: [],
             conteos: { 1: 0, 2: 0, 3: 0 },
+            todosLosIds: [],
           });
         }
 
         const grupo = gruposMap.get(codigo);
         grupo.cantidad_nueva += cantNueva;
-        grupo.cantExistencial += parseFloat(prod.cantExistencial) || 0; 
+        grupo.cantExistencial += parseFloat(prod.cantExistencial) || 0;
         grupo.conteos[conteoFila] = (grupo.conteos[conteoFila] || 0) + cantNueva;
+
+        if (prod.idTomaInventario != null) {
+          grupo.todosLosIds.push(prod.idTomaInventario);
+        }
 
         const loteKey = `${numLote}__${conteoFila}`;
         const loteExistente = grupo.lotes.find((l) => l.key === loteKey);
         if (!loteExistente) {
           grupo.lotes.push({
             key: loteKey,
-            idTomaInventario: prod.idTomaInventario,
+            idsTomaInventario: prod.idTomaInventario != null ? [prod.idTomaInventario] : [],
             numLote: numLote,
             cant_Nueva: cantNueva,
             ubicacion: ubicacion,
@@ -240,6 +286,12 @@ export default function InventoryScreen({ navigation, route }) {
           });
         } else {
           loteExistente.cant_Nueva += cantNueva;
+          if (
+            prod.idTomaInventario != null &&
+            !loteExistente.idsTomaInventario.includes(prod.idTomaInventario)
+          ) {
+            loteExistente.idsTomaInventario.push(prod.idTomaInventario);
+          }
         }
 
         if (ubicacion && ubicacion !== '-' && !grupo.ubicaciones.includes(ubicacion)) {
@@ -247,33 +299,27 @@ export default function InventoryScreen({ navigation, route }) {
         }
       });
 
-   const itemsList = Array.from(gruposMap.values())
-  .map((grupo) => {
-    // Cantidad existencial del grupo (stock del sistema)
-    const cantExist = parseFloat(grupo.cantExistencial) || 0;
+      const itemsList = Array.from(gruposMap.values())
+        .map((grupo) => {
+          const cantExist = parseFloat(grupo.cantExistencial) || 0;
+          const c1 = grupo.conteos?.[1] || 0;
+          const c2 = grupo.conteos?.[2] || 0;
+          const c3 = grupo.conteos?.[3] || 0;
+          const totalContado = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
+          const diferencial = totalContado - cantExist;
 
-    // Último conteo > 0 (C3 > 0 ? C3 : C2 > 0 ? C2 : C1 > 0 ? C1 : 0)
-    const c1 = grupo.conteos?.[1] || 0;
-    const c2 = grupo.conteos?.[2] || 0;
-    const c3 = grupo.conteos?.[3] || 0;
-    const totalContado = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
+          return {
+            ...grupo,
+            cantExistencial: cantExist,
+            totalContado,
+            diferencial,
+            ubicacion: grupo.ubicaciones.length > 0 ? grupo.ubicaciones.join(', ') : '-',
+            lote: grupo.lotes.length === 1 ? grupo.lotes[0].numLote : `${grupo.lotes.length} lotes`,
+          };
+        })
+        .filter((grupo) => Number(grupo.diferencial || 0) !== 0);
 
-    const diferencial = totalContado - cantExist;
-
-    return {
-      ...grupo,
-      cantExistencial: cantExist,
-      totalContado,
-      diferencial,
-      ubicacion: grupo.ubicaciones.length > 0 ? grupo.ubicaciones.join(', ') : '-',
-      lote: grupo.lotes.length === 1 ? grupo.lotes[0].numLote : `${grupo.lotes.length} lotes`,
-    };
-  })
-  // 🆕 SOLO mostrar los que tienen diferencia ≠ 0
-  .filter((grupo) => Number(grupo.diferencial || 0) !== 0);
-
-console.log(`📦 ${itemsList.length} productos con diferencia ≠ 0 (de ${gruposMap.size} totales)`);
-setItems(itemsList);
+      setItems(itemsList);
     } catch (error) {
       console.error('Error cargando productos:', error);
       setItems([]);
@@ -301,182 +347,160 @@ setItems(itemsList);
     setTipoInventario(tipo);
   };
 
-
-const handleSalir = () => {
+  const handleSalir = () => {
     navigation.replace('SelectInventory', { user });
   };
-   useEffect(() => {
-    const onBackPress = () => {
-      const pendientes = obtenerPendientesConteoActual();
-      if (conteoActual >= 2 && pendientes.length > 0) {
-        handleSalir(); // muestra el Alert
-        return true;   // bloquea el back
+
+  // 👇 TOGGLE MULTI-SELECCIÓN CON REGLA PT
+  const toggleAlmacenSeleccionado = (alm) => {
+    if (!alm) return;
+    const id = String(alm.idAlmacen);
+    const esPT = id === String(ID_ALMACEN_PRODUCTO_TERMINADO);
+
+    const yaSeleccionado = almacenesSeleccionados.some(
+      (a) => String(a.idAlmacen) === id
+    );
+
+    // PT: solo, no se combina
+    if (esPT) {
+      if (yaSeleccionado) {
+        setAlmacenesSeleccionados([]);
+      } else {
+        setAlmacenesSeleccionados([alm]);
       }
-      return false;    // deja pasar
+      return;
+    }
+
+    // No PT: quitar PT si lo hay, y toggle normal
+    const sinPT = almacenesSeleccionados.filter(
+      (a) => String(a.idAlmacen) !== String(ID_ALMACEN_PRODUCTO_TERMINADO)
+    );
+
+    if (yaSeleccionado) {
+      setAlmacenesSeleccionados(sinPT.filter((a) => String(a.idAlmacen) !== id));
+    } else {
+      setAlmacenesSeleccionados([...sinPT, alm]);
+    }
+  };
+
+  useEffect(() => {
+    const onBackPress = () => {
+      if (conteoActual >= 2 && productosReconteo.length > 0) {
+        handleSalir();
+        return true;
+      }
+      return false;
     };
 
     const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
     return () => sub.remove();
   }, [conteoActual, productosReconteo, items]);
-   const handleIniciarInventario = () => {
-    if (!tipoInventario) return Alert.alert('Error', 'Seleccione un tipo de inventario');
-    if (!almacenSeleccionado) return Alert.alert('Error', 'Seleccione un almacén');
 
+  const handleIniciarInventario = () => {
+  if (!tipoInventario) return Alert.alert('Error', 'Seleccione un tipo de inventario');
+  if (almacenesSeleccionados.length === 0) return Alert.alert('Error', 'Seleccione al menos un almacén');
+
+  // Validaciones por cada almacén
+  for (const alm of almacenesSeleccionados) {
     if (
       String(idSucursalInventario) === ID_SUCURSAL_CENTRAL &&
-      String(almacenSeleccionado.idAlmacen) !== ID_ALMACEN_LAB_CENTRAL
+      String(alm.idAlmacen) !== ID_ALMACEN_LAB_CENTRAL
     ) {
-      return Alert.alert(
-        '❌ Error',
-        'La sucursal Central solo permite el almacén LAB CENTRAL (ID 100).'
-      );
+      return Alert.alert('❌ Error', 'La sucursal Central solo permite el almacén LAB CENTRAL (ID 100).');
     }
     if (
       String(idSucursalInventario) !== ID_SUCURSAL_CENTRAL &&
-      String(almacenSeleccionado.idAlmacen) === ID_ALMACEN_LAB_CENTRAL
+      String(alm.idAlmacen) === ID_ALMACEN_LAB_CENTRAL
     ) {
-      return Alert.alert(
-        '❌ Error',
-        'El almacén LAB CENTRAL solo está disponible para la sucursal Central.'
-      );
+      return Alert.alert('❌ Error', 'El almacén LAB CENTRAL solo está disponible para la sucursal Central.');
     }
-    if (!estaHabilitado(almacenSeleccionado)) {
-      return Alert.alert(
-        '🔒 Almacén bloqueado',
-        'El almacén seleccionado está temporalmente deshabilitado. Elija otro.'
-      );
+    if (!estaHabilitado(alm)) {
+      return Alert.alert('🔒 Almacén bloqueado', `El almacén "${alm.descripcion}" está deshabilitado.`);
     }
+  }
 
-    Alert.alert(
-      'Iniciar Inventario',
-      `¿Está seguro de INICIAR el inventario ${
-        tipoInventario === 'TOTAL' ? 'TOTAL' : 'PARCIAL'
-      }?\n\n` +
-        `🏢 Sucursal: ${user?.sucursalNombre || 'N/A'}\n` +
-        `🏬 Almacén: ${almacenSeleccionado.descripcion || 'N/A'}\n\n` +
-        `⚠️ Una vez iniciado, todos los usuarios podrán escanear productos.`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Iniciar',
-          onPress: async () => {
-            setLoadingAccion(true);
-            try {
-              const idSucursal = String(idSucursalInventario || '').trim();
-              const idAlmacen = String(almacenSeleccionado.idAlmacen).trim();
+  // Validación PT: solo, no se combina
+  const hayPT = almacenesSeleccionados.some(
+    (a) => String(a.idAlmacen) === String(ID_ALMACEN_PRODUCTO_TERMINADO)
+  );
+  if (hayPT && almacenesSeleccionados.length > 1) {
+    return Alert.alert('⛔ Combinación inválida', 'El almacén PT (Producto Terminado) no se puede combinar con otros almacenes.');
+  }
 
-              // 🆕 Validación: ¿ya hay un INICIADO para esta sucursal + almacén?
-              const estadoRes = await getInventarioEstado();
-              const lista = Array.isArray(estadoRes?.data)
-                ? estadoRes.data
-                : Array.isArray(estadoRes)
-                ? estadoRes
-                : [estadoRes];
+  const nombresAlmacenes = almacenesSeleccionados.map((a) => a.descripcion).join(', ');
+  const idsAlmacenesStr = almacenesSeleccionados.map((a) => String(a.idAlmacen)).join(',');
 
-              console.log('🔍 [handleIniciarInventario] Comparando:', {
-                idSucursal,
-                idAlmacen,
-                totalInventarios: lista.length,
-              });
+  Alert.alert(
+    'Iniciar Inventario',
+    `¿Está seguro de INICIAR el inventario ${
+      tipoInventario === 'TOTAL' ? 'TOTAL' : 'PARCIAL'
+    }?\n\n` +
+      `🏢 Sucursal: ${user?.sucursalNombre || 'N/A'}\n` +
+      `🏬 Almacén(es): ${nombresAlmacenes}\n\n` +
+      `⚠️ Una vez iniciado, todos los usuarios podrán escanear productos.`,
+    [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Iniciar',
+        onPress: async () => {
+          setLoadingAccion(true);
+          try {
+            const idSucursal = String(idSucursalInventario || '').trim();
 
-              const activosDelAlmacen = lista.filter((inv) => {
-                if (!inv) return false;
-                const estado = String(inv.estado || inv.Estado || '').toUpperCase();
-                if (estado !== 'INICIADO') return false;
+            // 👇 UNA SOLA LLAMADA: "101,102,168"
+            const result = await iniciarInventario(
+              tipoInventario,
+              String(user?.id),
+              idSucursal,
+              idsAlmacenesStr
+            );
 
-                const sucInv = String(
-                  inv.idsucursal_inventario ?? inv.idsucursal ?? ''
-                ).trim();
-                const almInv = String(
-                  inv.idtipoalmacen ?? inv.idalmacen ?? ''
-                ).trim();
+            if (result.success) {
+              setInventarioEstado('INICIADO');
+              setFechaInicioInventario(new Date().toLocaleString());
+              setConteoActual(Number(result.conteo_actual || 1));
 
-                return sucInv === idSucursal && almInv === idAlmacen;
-              });
+              const nuevoInventario = {
+                idaperturainventario: result.id || null,
+                estado: 'INICIADO',
+                tipo: tipoInventario,
+                idtipoalmacen: idsAlmacenesStr,   // "101,102,168"
+                idsucursal_inventario: idSucursal,
+                nombre_sucursal_inventario: user?.sucursalNombre || '',
+                fecha_inicio: new Date().toISOString(),
+                conteo_actual: Number(result.conteo_actual || 1),
+                nombre_almacen: nombresAlmacenes,
+              };
 
-              console.log(
-                '🔍 [handleIniciarInventario] activosDelAlmacen:',
-                activosDelAlmacen.map((i) => ({
-                  id: i.idaperturainventario,
-                  sucursal: i.idsucursal_inventario,
-                  almacen: i.idtipoalmacen,
-                  conteo: i.conteo_actual,
-                }))
+              navigation.setParams({ inventarioActivo: nuevoInventario });
+              Alert.alert(
+                '✅ Éxito',
+                result.mensaje || `Inventario iniciado correctamente`
               );
-
-              if (activosDelAlmacen.length > 0) {
-                const ids = activosDelAlmacen
-                  .map((i) => i.idaperturainventario || i.id)
-                  .join(', ');
-
-                Alert.alert(
-                  '⚠️ Inventario en curso',
-                  `Ya existe un inventario en curso para:\n\n` +
-                    `🏢 Sucursal: ${user?.sucursalNombre || idSucursal}\n` +
-                    `🏬 Almacén: ${almacenSeleccionado.descripcion || idAlmacen}\n` +
-                    `📋 Apertura(s): ${ids}\n\n` +
-                    `Debes finalizarlo antes de iniciar uno nuevo en este almacén.`,
-                  [{ text: 'OK', style: 'cancel' }]
-                );
-                setLoadingAccion(false);
-                return;
-              }
-
-              // ✅ No hay activo → procede a iniciar
-              const result = await iniciarInventario(
-                tipoInventario,
-                String(user?.id),
-                idSucursal,
-                idAlmacen
+              loadProducts();
+            } else {
+              Alert.alert(
+                '⚠️ No se pudo iniciar',
+                result.message || result.mensaje || 'Ya existe un inventario en curso.'
               );
-
-              if (result.success) {
-                setInventarioEstado('INICIADO');
-                setFechaInicioInventario(new Date().toLocaleString());
-                const nuevoConteo = Number(result.conteo_actual || 1);
-                setConteoActual(nuevoConteo);
-
-                const nuevoInventario = {
-                  idaperturainventario:
-                    result.idaperturainventario || result.id || null,
-                  estado: 'INICIADO',
-                  tipo: tipoInventario,
-                  idtipoalmacen: almacenSeleccionado.idAlmacen,
-                  idsucursal_inventario: String(
-                    user?.sucursalId || user?.idsucursal || ''
-                  ),
-                  nombre_sucursal_inventario: user?.sucursalNombre || '',
-                  fecha_inicio: new Date().toISOString(),
-                  conteo_actual: nuevoConteo,
-                };
-
-                navigation.setParams({ inventarioActivo: nuevoInventario });
-                Alert.alert(
-                  '✅ Éxito',
-                  result.mensaje || `Inventario iniciado correctamente`
-                );
-                loadProducts();
-              } else {
-                Alert.alert(
-                  'Error',
-                  result.message || 'No se pudo iniciar el inventario'
-                );
-              }
-            } catch (error) {
-              Alert.alert('Error', 'No se pudo iniciar el inventario');
-            } finally {
-              setLoadingAccion(false);
             }
-          },
+          } catch (error) {
+            Alert.alert('Error', 'No se pudo iniciar el inventario');
+          } finally {
+            setLoadingAccion(false);
+          }
         },
-      ]
-    );
-  };
+      },
+    ]
+  );
+};
+
   const handleFinalizarInventario = () => {
     const totalUnits = items.reduce((sum, i) => sum + (i.cantidad_nueva || 0), 0);
+    const nombresAlmacenes = almacenesSeleccionados.map((a) => a.descripcion).join(', ') || 'N/A';
     Alert.alert(
       'Finalizar Inventario',
-      `¿Está seguro de FINALIZAR el inventario?\n\n📋 Tipo: ${tipoInventario === 'TOTAL' ? 'INVENTARIO TOTAL' : 'INVENTARIO PARCIAL'}\n🏬 Almacén: ${almacenSeleccionado?.descripcion || 'N/A'}\n📦 Productos registrados: ${items.length}\n📊 Unidades totales: ${totalUnits}\n\n⚠️ Después de finalizar, NO se podrán agregar más productos.`,
+      `¿Está seguro de FINALIZAR el inventario?\n\n📋 Tipo: ${tipoInventario === 'TOTAL' ? 'INVENTARIO TOTAL' : 'INVENTARIO PARCIAL'}\n🏬 Almacén(es): ${nombresAlmacenes}\n📦 Productos registrados: ${items.length}\n📊 Unidades totales: ${totalUnits}\n\n⚠️ Después de finalizar, NO se podrán agregar más productos.`,
       [
         { text: 'Cancelar', style: 'cancel' },
         { text: 'Finalizar', style: 'destructive', onPress: () => ejecutarFinalizar(true) },
@@ -485,37 +509,50 @@ const handleSalir = () => {
   };
 
   const ejecutarFinalizar = async (finalizar) => {
-    const id = inventarioActivo?.idaperturainventario || inventarioActivo?.id;
-    if (!id) return Alert.alert('Error', 'No se pudo identificar el inventario');
+    const activos = Array.isArray(inventarioActivo)
+      ? inventarioActivo
+      : inventarioActivo
+      ? [inventarioActivo]
+      : [];
 
-    const conteoParaFinalizar = Number(inventarioActivo?.conteo_actual || conteoActual || 1);
-    console.log('🔍 [Inventory] ejecutarFinalizar finalizar =', finalizar, 'conteo =', conteoParaFinalizar);
+    if (activos.length === 0) {
+      return Alert.alert('Error', 'No se pudo identificar el inventario');
+    }
 
     setLoadingAccion(true);
-    try {
-      const result = await finalizarInventario(String(user?.id), id, conteoParaFinalizar, finalizar);
+    const errores = [];
+    let ok = 0;
 
-      if (result?.success) {
-        if (finalizar) {
-          setInventarioEstado('FINALIZADO');
-          setFechaFinInventario(new Date().toLocaleString());
-          Alert.alert('✅ Éxito', 'Inventario finalizado correctamente');
-          navigation.replace('SelectInventory', { user });
-        } else {
-          const nuevoConteo = result.conteo_actual || (conteoParaFinalizar + 1);
-          setConteoActual(nuevoConteo);
-          navigation.setParams({
-            inventarioActivo: {
-              ...inventarioActivo,
-              conteo_actual: nuevoConteo,
-              estado: 'INICIADO',
-            },
-          });
-          Alert.alert('✅ Éxito', `Conteo ${conteoParaFinalizar} cerrado. Inicia el conteo ${nuevoConteo}.`);
-          loadProducts();
+    try {
+      for (const inv of activos) {
+        const id = inv?.idaperturainventario || inv?.id;
+        if (!id) continue;
+        const conteo = Number(inv?.conteo_actual || conteoActual || 1);
+        try {
+          const result = await finalizarInventario(String(user?.id), id, conteo, finalizar);
+          if (result?.success) ok++;
+          else errores.push(`Apertura ${id}: ${result?.mensaje || result?.message || 'Error'}`);
+        } catch (e) {
+          errores.push(`Apertura ${id}: ${e.message}`);
         }
+      }
+
+      if (finalizar) {
+        setInventarioEstado('FINALIZADO');
+        setFechaFinInventario(new Date().toLocaleString());
+        Alert.alert(
+          ok > 0 ? '✅ Éxito' : '❌ Error',
+          `${ok} inventario(s) finalizado(s).` +
+            (errores.length > 0 ? `\n\nErrores:\n${errores.join('\n')}` : '')
+        );
+        navigation.replace('SelectInventory', { user });
       } else {
-        Alert.alert('❌ Error', result?.mensaje || result?.message || 'No se pudo procesar');
+        Alert.alert(
+          ok > 0 ? '✅ Éxito' : '❌ Error',
+          `Conteo cerrado en ${ok} inventario(s).` +
+            (errores.length > 0 ? `\n\nErrores:\n${errores.join('\n')}` : '')
+        );
+        loadProducts();
       }
     } catch (error) {
       Alert.alert('❌ Error', error?.message || 'Error al finalizar');
@@ -575,7 +612,7 @@ const handleSalir = () => {
   };
 
   const deleteItem = async (item) => {
-    const totalRegistros = item.lotes?.length || 1;
+    const totalRegistros = (item.todosLosIds?.length) || (item.lotes?.length || 1);
     Alert.alert(
       'Eliminar producto',
       `¿Desea eliminar "${item.name}"?\n\nSe eliminarán ${totalRegistros} registro(s) de lote.`,
@@ -585,35 +622,74 @@ const handleSalir = () => {
           text: 'Eliminar',
           style: 'destructive',
           onPress: async () => {
+            setProcesando(true);
+            setProcesandoTexto('Eliminando registros...');
+            setProcesandoProgreso({ actual: 0, total: 0 });
+
             try {
               let exitoTotal = true;
+              let eliminados = 0;
               const errores = [];
-              if (item.lotes && item.lotes.length > 0) {
+
+              const idsA_Eliminar = new Set();
+
+              if (Array.isArray(item.todosLosIds)) {
+                item.todosLosIds.forEach((id) => {
+                  if (id != null) idsA_Eliminar.add(id);
+                });
+              }
+
+              if (Array.isArray(item.lotes)) {
                 for (const lote of item.lotes) {
-                  if (lote.idTomaInventario) {
-                    const result = await eliminarTomaInventario(lote.idTomaInventario);
-                    if (!result.success) {
-                      exitoTotal = false;
-                      errores.push(`Lote ${lote.numLote}: ${result.message || 'Error'}`);
-                    }
-                  }
-                }
-              } else if (item.idTomaInventario) {
-                const result = await eliminarTomaInventario(item.idTomaInventario);
-                if (!result.success) {
-                  exitoTotal = false;
-                  errores.push(result.message || 'Error');
+                  const idsLote =
+                    lote.idsTomaInventario ||
+                    (lote.idTomaInventario != null ? [lote.idTomaInventario] : []);
+                  idsLote.forEach((id) => {
+                    if (id != null) idsA_Eliminar.add(id);
+                  });
                 }
               }
+
+              if (idsA_Eliminar.size === 0 && item.idTomaInventario != null) {
+                idsA_Eliminar.add(item.idTomaInventario);
+              }
+
+              const total = idsA_Eliminar.size;
+              setProcesandoProgreso({ actual: 0, total });
+
+              for (const id of idsA_Eliminar) {
+                try {
+                  const result = await eliminarTomaInventario(id);
+                  if (result?.success) {
+                    eliminados++;
+                  } else {
+                    exitoTotal = false;
+                    errores.push(`id ${id}: ${result?.message || 'Error'}`);
+                  }
+                } catch (e) {
+                  exitoTotal = false;
+                  errores.push(`id ${id}: ${e.message || 'Error de red'}`);
+                }
+                setProcesandoProgreso({ actual: eliminados, total });
+              }
+
+              setProcesandoTexto('Actualizando lista...');
+              await loadProducts();
+
               if (exitoTotal) {
-                await loadProducts();
-                Alert.alert('✅ Éxito', 'Producto(s) eliminado(s) correctamente');
+                Alert.alert('✅ Éxito', `${eliminados} registro(s) eliminado(s) correctamente`);
               } else {
-                Alert.alert('⚠️ Advertencia', 'Algunos registros no pudieron eliminarse:\n' + errores.join('\n'));
-                await loadProducts();
+                Alert.alert(
+                  '⚠️ Advertencia',
+                  `Eliminados: ${eliminados}/${total}\n\nErrores:\n` + errores.join('\n')
+                );
               }
             } catch (error) {
               Alert.alert('❌ Error', 'Error al conectar con el servidor');
+            } finally {
+              setProcesando(false);
+              setProcesandoProgreso(null);
+              setProcesandoTexto('');
             }
           },
         },
@@ -622,6 +698,9 @@ const handleSalir = () => {
   };
 
   const exportToExcel = async () => {
+    setProcesando(true);
+    setProcesandoTexto('Generando Excel...');
+    setProcesandoProgreso(null);
     try {
       const todosRaw = await getTomaInventario(null);
       const idaperturainventario =
@@ -689,26 +768,14 @@ const handleSalir = () => {
         const idProd = String(pick(first, 'idproducto', 'idProducto') ?? '0').trim();
         const numLote = String(pick(first, 'numLote', 'NumLote') ?? 'N/A').trim();
         const cantExist = Math.max(...arr.map((r) => parseFloat(pick(r, 'cantExistencial', 'CantExistencial') ?? 0) || 0));
-console.log('🔍 [EXCEL] arr del grupo:', arr.map((r) => ({
-  id: pick(r, 'idtomainventario', 'IdTomaInventario'),
-  cantExistencial: pick(r, 'cantExistencial', 'CantExistencial'),
-  cantNueva: pick(r, 'cant_Nueva', 'Cant_Nueva'),
-  conteo: pick(r, 'conteo', 'Conteo'),
-})));
-       const getConteo = (r) =>
-  Number(pick(r, 'conteo', 'Conteo', 'num_conteo', 'numConteo', 'NUM_CONTEO') || 1);
 
-const c1 = arr
-  .filter((r) => getConteo(r) === 1)
-  .reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
+        const getConteo = (r) =>
+          Number(pick(r, 'conteo', 'Conteo', 'num_conteo', 'numConteo', 'NUM_CONTEO') || 1);
 
-const c2 = arr
-  .filter((r) => getConteo(r) === 2)
-  .reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
+        const c1 = arr.filter((r) => getConteo(r) === 1).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
+        const c2 = arr.filter((r) => getConteo(r) === 2).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
+        const c3 = arr.filter((r) => getConteo(r) === 3).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
 
-const c3 = arr
-  .filter((r) => getConteo(r) === 3)
-  .reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
         const total = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
         const dif = total - cantExist;
         const hechos = [c1, c2, c3].filter((v) => v > 0).length;
@@ -732,7 +799,7 @@ const c3 = arr
         data.push({
           '#': contador++,
           Tipo_Inventario: tipoInventario || 'N/A',
-          Almacen: almacenSeleccionado?.descripcion || 'N/A',
+          Almacen: almacenesSeleccionados.map((a) => a.descripcion).join(' / ') || 'N/A',
           Codigo_Barras: pick(first, 'codigoBarra', 'CodigoBarra', 'codigobarra') || '-',
           idproducto: idProd,
           Producto: pick(first, 'descripcion', 'Descripcion') || 'Sin descripción',
@@ -789,6 +856,9 @@ const c3 = arr
     } catch (error) {
       console.error('Error:', error);
       Alert.alert('Error', 'No se pudo exportar: ' + error.message);
+    } finally {
+      setProcesando(false);
+      setProcesandoTexto('');
     }
   };
 
@@ -806,7 +876,6 @@ const c3 = arr
     const conteoParaScanner = Number(
       inventarioActivo?.conteo_actual || conteoActual || 1
     );
-    console.log('🔍 [Inventory → Scanner] conteoActual =', conteoParaScanner);
     return (
       <ScannerScreen
         onScan={addItem}
@@ -822,31 +891,28 @@ const c3 = arr
 
   return (
     <View style={styles.container}>
- <View style={styles.header}>
-  <View>
-    <Text style={styles.userName}>👤 {user?.empleado || user?.name || user?.username || 'Usuario'}</Text>
-    <Text style={styles.userRole}>📛 Rol: {user?.role || 'Sin rol'}</Text>
-    {user?.sucursalNombre && (
-      <Text style={styles.sucursalLogueado}>🏢 Sucursal: {user.sucursalNombre}</Text>
-    )}
-    {/* 🆕 Almacén seleccionado */}
-{inventarioActivo?.nombre_almacen ? (
-  <Text style={styles.almacenHeader}>
-    🏬 Almacén: {inventarioActivo.nombre_almacen}
-  </Text>
-) : almacenSeleccionado ? (
-  <Text style={styles.almacenHeader}>
-    🏬 Almacén: {almacenSeleccionado.descripcion || `Almacén ${almacenSeleccionado.idAlmacen}`}
-  </Text>
-) : null}
-    {conteoActual > 1 && (
-      <Text style={styles.conteoBadge}>🔁 Conteo {conteoActual}</Text>
-    )}
-  </View>
-  <TouchableOpacity onPress={handleSalir}>
-    <Text style={styles.logoutText}>🚪 Salir</Text>
-  </TouchableOpacity>
-</View>
+      <View style={styles.header}>
+        <View>
+          <Text style={styles.userName}>👤 {user?.empleado || user?.name || user?.username || 'Usuario'}</Text>
+          <Text style={styles.userRole}>📛 Rol: {user?.role || 'Sin rol'}</Text>
+          {user?.sucursalNombre && (
+            <Text style={styles.sucursalLogueado}>🏢 Sucursal: {user.sucursalNombre}</Text>
+          )}
+          {inventarioActivo?.nombre_almacen ? (
+            <Text style={styles.almacenHeader}>🏬 Almacén: {inventarioActivo.nombre_almacen}</Text>
+          ) : almacenesSeleccionados.length > 0 ? (
+            <Text style={styles.almacenHeader}>
+              🏬 Almacén: {almacenesSeleccionados.map((a) => a.descripcion).join(', ')}
+            </Text>
+          ) : null}
+          {conteoActual > 1 && (
+            <Text style={styles.conteoBadge}>🔁 Conteo {conteoActual}</Text>
+          )}
+        </View>
+        <TouchableOpacity onPress={handleSalir}>
+          <Text style={styles.logoutText}>🚪 Salir</Text>
+        </TouchableOpacity>
+      </View>
 
       <FlatList
         data={items}
@@ -943,14 +1009,24 @@ const c3 = arr
                         <Text style={styles.almacenSelectorText} numberOfLines={1}>
                           {cargandoAlmacenes
                             ? 'Cargando...'
-                            : almacenSeleccionado
-                            ? `${estaHabilitado(almacenSeleccionado) ? '🏬' : '🔒'} ${almacenSeleccionado.descripcion}${estaHabilitado(almacenSeleccionado) ? '' : ' (Bloqueado)'}`
-                            : almacenes.length === 0
-                            ? 'No hay almacenes'
-                            : 'Seleccionar almacén'}
+                            : almacenesSeleccionados.length === 0
+                            ? 'Seleccionar almacén(es)'
+                            : almacenesSeleccionados.length === 1
+                            ? `${estaHabilitado(almacenesSeleccionados[0]) ? '🏬' : '🔒'} ${almacenesSeleccionados[0].descripcion}`
+                            : `🏬 ${almacenesSeleccionados.length} almacenes seleccionados`}
                         </Text>
                         {!esSucursalCentral && <Text style={styles.almacenSelectorIcon}>▼</Text>}
                       </TouchableOpacity>
+
+                      {almacenesSeleccionados.length > 1 && (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                          {almacenesSeleccionados.map((a) => (
+                            <View key={a.idAlmacen} style={{ backgroundColor: '#3498db', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 }}>
+                              <Text style={{ color: '#fff', fontSize: 10, fontWeight: 'bold' }}>{a.descripcion}</Text>
+                            </View>
+                          ))}
+                        </View>
+                      )}
                     </View>
 
                     <View style={styles.adminButtons}>
@@ -1079,7 +1155,6 @@ const c3 = arr
                       const conteoParaEditar = Number(
                         inventarioActivo?.conteo_actual || conteoActual || 1
                       );
-                      console.log('🔍 [Inventory → Edit] conteoActual =', conteoParaEditar);
                       navigation.navigate('EditProduct', {
                         barcode: item.codigobarra,
                         ubicacion: item.ubicaciones?.[0] || '-',
@@ -1122,27 +1197,44 @@ const c3 = arr
       <Modal visible={modalAlmacenVisible} animationType="slide" transparent={true} onRequestClose={() => setModalAlmacenVisible(false)}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Seleccionar Almacén</Text>
+            <Text style={styles.modalTitle}>Seleccionar Almacén(es)</Text>
+            <Text style={{ fontSize: 11, color: '#7f8c8d', textAlign: 'center', marginBottom: 10 }}>
+              PT (Producto Terminado) solo · Los demás se pueden combinar
+            </Text>
             <FlatList
               data={almacenes}
               keyExtractor={(item) => item.idAlmacen.toString()}
               renderItem={({ item }) => {
                 const bloqueado = !estaHabilitado(item);
-                const seleccionado = almacenSeleccionado?.idAlmacen === item.idAlmacen;
+                const seleccionado = almacenesSeleccionados.some(
+                  (a) => String(a.idAlmacen) === String(item.idAlmacen)
+                );
                 return (
                   <TouchableOpacity
-                    style={[styles.almacenOption, seleccionado && styles.almacenOptionSelected, bloqueado && styles.almacenOptionBloqueado]}
+                    style={[
+                      styles.almacenOption,
+                      seleccionado && styles.almacenOptionSelected,
+                      bloqueado && styles.almacenOptionBloqueado,
+                    ]}
                     onPress={() => {
                       if (bloqueado) {
                         Alert.alert('🔒 Almacén bloqueado', 'Este almacén está temporalmente deshabilitado.');
                         return;
                       }
-                      setAlmacenSeleccionado(item);
-                      setModalAlmacenVisible(false);
+                      toggleAlmacenSeleccionado(item);
                     }}
                   >
-                    <Text style={[styles.almacenOptionText, seleccionado && styles.almacenOptionTextSelected, bloqueado && styles.almacenOptionTextBloqueado]}>
-                      {bloqueado ? '🔒 ' : '🏬 '}{item.descripcion}{bloqueado ? ' (Bloqueado)' : ''}
+                    <Text
+                      style={[
+                        styles.almacenOptionText,
+                        seleccionado && styles.almacenOptionTextSelected,
+                        bloqueado && styles.almacenOptionTextBloqueado,
+                      ]}
+                    >
+                      {seleccionado ? '☑️ ' : '☐ '}
+                      {bloqueado ? '🔒 ' : '🏬 '}
+                      {item.descripcion}
+                      {bloqueado ? ' (Bloqueado)' : ''}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -1155,6 +1247,13 @@ const c3 = arr
           </View>
         </View>
       </Modal>
+
+      <LoadingOverlay
+        visible={procesando}
+        texto={procesandoTexto}
+        segundos={procesandoSegundos}
+        progreso={procesandoProgreso}
+      />
     </View>
   );
 }
@@ -1166,6 +1265,7 @@ const styles = StyleSheet.create({
   userName: { fontSize: 14, fontWeight: 'bold', color: '#2c3e50' },
   userRole: { fontSize: 12, color: '#7f8c8d', marginTop: 2 },
   sucursalLogueado: { fontSize: 12, color: '#3498db', marginTop: 2 },
+  almacenHeader: { fontSize: 12, color: '#16a085', marginTop: 2, fontWeight: 'bold' },
   conteoBadge: { fontSize: 12, color: '#f39c12', fontWeight: 'bold', marginTop: 2 },
   logoutText: { color: '#e74c3c', fontWeight: 'bold', fontSize: 12 },
 
@@ -1200,7 +1300,6 @@ const styles = StyleSheet.create({
   almacenSelectorIcon: { fontSize: 12, color: '#7f8c8d', marginLeft: 8 },
   adminButtons: { marginBottom: 0 },
   iniciarButton: { backgroundColor: '#27ae60', padding: 12, borderRadius: 8, alignItems: 'center' },
-  reabrirButton: { backgroundColor: '#f39c12', padding: 12, borderRadius: 8, alignItems: 'center' },
   finalizarButton: { backgroundColor: '#e74c3c', padding: 12, borderRadius: 8, alignItems: 'center' },
   adminButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
   finalizadoMensajeContainer: { backgroundColor: '#34495e', padding: 12, borderRadius: 8, alignItems: 'center' },
@@ -1255,7 +1354,7 @@ const styles = StyleSheet.create({
   bottomSpace: { height: 60 },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center' },
   modalContent: { backgroundColor: '#fff', borderRadius: 12, padding: 20, width: '88%', maxHeight: '75%' },
-  modalTitle: { fontSize: 18, fontWeight: 'bold', textAlign: 'center', marginBottom: 15, color: '#2c3e50' },
+  modalTitle: { fontSize: 18, fontWeight: 'bold', textAlign: 'center', marginBottom: 5, color: '#2c3e50' },
   almacenOption: { padding: 15, borderBottomWidth: 1, borderBottomColor: '#eee', borderRadius: 8, marginBottom: 6, backgroundColor: '#f8fafc' },
   almacenOptionSelected: { backgroundColor: '#3498db' },
   almacenOptionBloqueado: { backgroundColor: '#f0f0f0', opacity: 0.6 },
@@ -1265,4 +1364,12 @@ const styles = StyleSheet.create({
   modalEmptyText: { textAlign: 'center', color: '#95a5a6', padding: 20, fontSize: 13 },
   modalCloseButton: { marginTop: 15, padding: 12, backgroundColor: '#e74c3c', borderRadius: 8, alignItems: 'center' },
   modalCloseButtonText: { color: '#fff', fontSize: 14, fontWeight: 'bold' },
+
+  loadingOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', zIndex: 9999, elevation: 9999 },
+  loadingCard: { backgroundColor: '#fff', padding: 25, borderRadius: 14, alignItems: 'center', minWidth: 220, maxWidth: '80%', elevation: 10 },
+  loadingTitle: { marginTop: 12, fontSize: 15, fontWeight: 'bold', color: '#2c3e50', textAlign: 'center' },
+  loadingTimer: { marginTop: 8, fontSize: 14, color: '#7f8c8d', fontWeight: '600' },
+  loadingProgress: { marginTop: 6, fontSize: 12, color: '#7f8c8d' },
+  progressBarBg: { marginTop: 12, width: '100%', height: 8, backgroundColor: '#e0e0e0', borderRadius: 4, overflow: 'hidden' },
+  progressBarFill: { height: 8, backgroundColor: '#3498db', borderRadius: 4 },
 });

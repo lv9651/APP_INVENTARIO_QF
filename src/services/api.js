@@ -322,9 +322,7 @@ export const iniciarInventario = async (tipo, usuario, idsucursal, idtipoalmacen
         tipo: tipo,
         usuario: usuario,
         idsucursal: String(idsucursal || ''),
-        idtipoalmacen: idtipoalmacen !== null && idtipoalmacen !== undefined 
-          ? Number(idtipoalmacen) 
-          : null
+     idtipoalmacen: String(idtipoalmacen), 
       })
     });
     
@@ -789,6 +787,71 @@ export const iniciarInventarioDrogueria = async (tipo, usuario, idsucursal, idub
   } catch (error) {
     console.error('Error al iniciar:', error);
     return { success: false, message: error.message };
+  }
+};
+
+
+
+export const obtenerInfoProductoGeneral = async (codigoBarras, idubicacion, idsucursal) => {
+  try {
+    if (!codigoBarras) return null;
+
+    const url = `${API_BASE_URL}/api/Etiqueta/infopt?codigoBarras=${encodeURIComponent(codigoBarras)}&idubicacion=${idubicacion}&idsucursal=${idsucursal}`;
+    
+    console.log('🔍 [API] Consultando info de producto:', url);
+    const response = await fetch(url, { method: 'GET', headers: { 'Accept': 'application/json' } });
+
+    if (!response.ok) {
+      console.warn(`[API] HTTP ${response.status} al obtener info para código: ${codigoBarras}`);
+      return null;
+    }
+
+    const result = await response.json();
+    
+    // Ajustado según la respuesta de tu controlador: { success: true, data: {...} }
+    if (result.success && result.data) {
+      return result.data;
+    }
+    return result; // Por si acaso el backend devuelve el objeto directo
+  } catch (error) {
+    console.error("❌ [API] Error al obtener información de Producto:", error);
+    return null;
+  }
+};
+
+// =====================================================
+// OBTENER LOTES DE PRODUCTO (General Sucursal)
+// =====================================================
+export const obtenerLotesProductoGeneral = async (codigoBarras, idubicacion, idsucursal) => {
+  try {
+    if (!codigoBarras) return { success: false, data: [] };
+
+    const url = `${API_BASE_URL}/api/Etiqueta/lotespt?codigoBarras=${encodeURIComponent(codigoBarras)}&idubicacion=${idubicacion}&idsucursal=${idsucursal}`;
+    
+    console.log('🔍 [API] Consultando lotes de producto:', url);
+    const response = await fetch(url, { method: 'GET', headers: { 'Accept': 'application/json' } });
+
+    if (!response.ok) {
+      console.warn(`[API] HTTP ${response.status} al obtener lotes para código: ${codigoBarras}`);
+      return { success: false, data: [] };
+    }
+
+    const result = await response.json();
+    
+    // Ajustado según la respuesta de tu controlador: { success: true, data: [...] }
+    if (result.success && Array.isArray(result.data)) {
+      return { success: true, data: result.data };
+    }
+    
+    // Si devuelve el array directo
+    if (Array.isArray(result)) {
+      return { success: true, data: result };
+    }
+
+    return { success: false, data: [] };
+  } catch (error) {
+    console.error("❌ [API] Error al obtener lotes de Producto:", error);
+    return { success: false, data: [] };
   }
 };
 

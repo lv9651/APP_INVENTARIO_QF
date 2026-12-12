@@ -1,11 +1,16 @@
 import { useState, useEffect } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { getProductByBarcode, validarPuedeEscanear } from '../services/api';
+import { 
+  getProductByBarcode, 
+  validarPuedeEscanear,
+  obtenerInfoProductoGeneral 
+} from '../services/api';
 
 const SUCURSAL_QF_ALMACEN = 22;
 const SUCURSAL_ALMACEN_ORVIT = 67;
 const SUCURSAL_QF_CENTRAL = 18;
+const ALMACEN_PRODUCTO_TERMINADO = 131;
 
 export default function ScannerScreen({ 
   onScan, 
@@ -38,6 +43,27 @@ export default function ScannerScreen({
 
   useEffect(() => {
     const verificarEstado = async () => {
+      // 🆕 1. VALIDAR QUE EL USUARIO ESTÉ EN LA SUCURSAL DEL INVENTARIO
+      const sucursalUser = String(user?.sucursalId || user?.idsucursal || '').trim();
+      const sucursalInv = String(inventarioActivoParam?.idsucursal_inventario || '').trim();
+      
+      if (sucursalInv && sucursalUser && sucursalUser !== sucursalInv) {
+        setInventarioActivo(false);
+        
+        const esAdmin = user?.role === 'ADMINISTRADOR' || user?.role?.toUpperCase().includes('ADMIN');
+        
+        Alert.alert(
+          '⛔ Sucursal Incorrecta',
+          `Estás intentando escanear en un inventario de otra sucursal.\n\n` +
+          `🏢 Tu sucursal: ${user?.sucursalNombre || sucursalUser}\n` +
+          `🏬 Sucursal del inventario: ${inventarioActivoParam?.nombre_sucursal_inventario || sucursalInv}\n\n` +
+          `${esAdmin ? 'Como Administrador, puedes ver este inventario, pero para escanear debes cambiar de sucursal.' : 'Debes iniciar sesión con la sucursal correcta para escanear.'}`,
+          [{ text: 'OK', onPress: onClose }]
+        );
+        return;
+      }
+
+      // 2. VALIDAR ESTADO DEL INVENTARIO (API)
       try {
         const idSucursal = user?.sucursalId || user?.idsucursal || null;
         const validacion = await validarPuedeEscanear(idSucursal);
@@ -50,7 +76,7 @@ export default function ScannerScreen({
       }
     };
     verificarEstado();
-  }, [user]);
+  }, [user, inventarioActivoParam]);
 
   if (!permission) {
     return (
@@ -75,6 +101,15 @@ export default function ScannerScreen({
   }
 
   const handleScan = async (result) => {
+    // 🆕 3. DOBLE VALIDACIÓN DE SUCURSAL AL ESCANEAR
+    const sucursalUser = String(user?.sucursalId || user?.idsucursal || '').trim();
+    const sucursalInv = String(inventarioActivoParam?.idsucursal_inventario || '').trim();
+    
+    if (sucursalInv && sucursalUser && sucursalUser !== sucursalInv) {
+      Alert.alert('⛔ Acción bloqueada', 'No puedes escanear productos porque no estás logueado en la sucursal de este inventario.');
+      return;
+    }
+
     if (!inventarioActivo) {
       Alert.alert('⛔ Inventario no disponible', 'El inventario no está activo para escanear.', [{ text: 'OK', onPress: onClose }]);
       return;
@@ -87,12 +122,46 @@ export default function ScannerScreen({
     const barcode = result.data;
     
     try {
-      const productFromCatalog = await getProductByBarcode(barcode);
+      const idAlmacen = Number(
+        inventarioActivoParam?.idtipoalmacen || 
+        user?.idtipoalmacen || 
+        0
+      );
       
-      if (!productFromCatalog || !productFromCatalog.codigobarra) {
+      let productFromCatalog = null;
+
+      if (idAlmacen === ALMACEN_PRODUCTO_TERMINADO) {
+        console.log('🔍 [Scanner] Usando API General PT para:', barcode);
+        
+        const sucursalId = user?.sucursalId || 0;
+        const res = await obtenerInfoProductoGeneral(barcode, 0, sucursalId);
+        
+        if (res) {
+           productFromCatalog = {
+             ...res,
+             codigobarra: res.codigoBarras,
+             idProducto: res.idproducto,
+             descripcion: res.descripcion,
+             numLote: res.numeroLote || '', 
+             fechaRecepcion: res.fecharecepcion, 
+             fechaValidez: res.fechavalidez, 
+               fechaFabricacion: res.fechafabricacion || '1900-01-01T00:00:00',   
+           };
+        }
+      } else {
+        console.log('🔍 [Scanner] Usando API general antigua para:', barcode);
+        const res = await getProductByBarcode(barcode);
+        productFromCatalog = res;
+      }
+      
+      if (!productFromCatalog || (!productFromCatalog.codigobarra && !productFromCatalog.codigoBarras)) {
         Alert.alert('❌ Producto no encontrado', `El código ${barcode} no está registrado en el catálogo.`);
         setScanned(false);
         return;
+      }
+      
+      if (!productFromCatalog.codigobarra && productFromCatalog.codigoBarras) {
+         productFromCatalog.codigobarra = productFromCatalog.codigoBarras;
       }
       
       const productOrigenId = productFromCatalog.idsucursal || null;
@@ -104,8 +173,7 @@ export default function ScannerScreen({
       const conteoParaEditar = Number(
         inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1
       );
-      console.log('🔍 [Scanner → Edit] conteoActual =', conteoParaEditar);
-  
+      
       navigation.navigate('EditProduct', { 
         barcode: barcode, 
         isNew: true,

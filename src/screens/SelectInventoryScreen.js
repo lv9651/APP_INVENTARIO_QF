@@ -9,7 +9,7 @@ import {
   exportarExcelDrogueriaPorApertura,
   obtenerHistoricoTomaInventario,
   finalizarInventario,
-  getTomaInventario ,
+  getTomaInventario,
   listarAlmacenes
 } from '../services/api';
 
@@ -20,51 +20,43 @@ export default function SelectInventoryScreen({ navigation, route }) {
   const [loading, setLoading] = useState(true);
   const [exportingId, setExportingId] = useState(null);
   const [reabriendoId, setReabriendoId] = useState(null);
- const [almacenesMap, setAlmacenesMap] = useState({});
+  const [almacenesMap, setAlmacenesMap] = useState({});
   const isAdmin = user?.role === 'ADMINISTRADOR';
 
   useEffect(() => {
     cargarEstadoInventario();
   }, []);
 
-   const cargarEstadoInventario = async () => {
+  const cargarEstadoInventario = async () => {
     try {
       const data = await getInventarioEstado();
 
-      // 🆕 Cargar nombres de almacenes (para mostrar "ALMACEN ORVIT" en vez de "101")
       try {
         const almacenesData = await listarAlmacenes();
-        const listaAlmacenes = Array.isArray(almacenesData)
-          ? almacenesData
-          : almacenesData?.data || [];
-
+        const listaAlmacenes = Array.isArray(almacenesData) ? almacenesData : almacenesData?.data || [];
         const map = {};
         listaAlmacenes.forEach((a) => {
           const id = a.idAlmacen ?? a.idalmacen ?? a.idtipoalmacen;
-          const nombre =
-            a.descripcion || a.nombre || a.descripcion_almacen || `Almacén ${id}`;
+          const nombre = a.descripcion || a.nombre || a.descripcion_almacen || `Almacén ${id}`;
           if (id != null) map[String(id)] = nombre;
         });
         setAlmacenesMap(map);
       } catch (e) {
         console.error('Error cargando almacenes:', e);
-        setAlmacenesMap({});
       }
 
       if (data && data.success && data.data && Array.isArray(data.data)) {
         setInventariosActivos(data.data);
 
-        const nombreSucursal = user?.sucursalNombre || '';
+        const idSucursalUser = String(user?.sucursalId || user?.idsucursal || '').trim();
+        const nombreSucursal = (user?.sucursalNombre || '').toLowerCase().trim();
+
         const inventarioSucursal = data.data.find((item) => {
-          const nombreInv = (item.nombre_sucursal_inventario || '')
-            .toLowerCase()
-            .trim();
-          const nombreUser = (nombreSucursal || '').toLowerCase().trim();
-          return (
-            nombreInv === nombreUser ||
-            nombreInv.includes(nombreUser) ||
-            nombreUser.includes(nombreInv)
-          );
+          const idInv = String(item.idsucursal_inventario || '').trim();
+          const nombreInv = (item.nombre_sucursal_inventario || '').toLowerCase().trim();
+          
+          if (idSucursalUser && idInv && idSucursalUser === idInv) return true;
+          return nombreInv === nombreSucursal || (nombreInv && nombreSucursal && (nombreInv.includes(nombreSucursal) || nombreSucursal.includes(nombreInv)));
         });
 
         if (inventarioSucursal) {
@@ -86,230 +78,208 @@ export default function SelectInventoryScreen({ navigation, route }) {
       setLoading(false);
     }
   };
+
   // ==========================================
-  // REABRIR INVENTARIO (solo admin)
+  // REABRIR INVENTARIO (solo admin) - ORIGINAL
   // ==========================================
   const handleReabrirInventario = (inv) => {
-  const idApertura = inv?.idaperturainventario || inv?.id;
-  if (!idApertura) {
-    Alert.alert('Error', 'No se encontró el identificador de apertura.');
-    return;
-  }
-
-  const conteoActual = Number(inv?.conteo_actual || 1);
-  const nuevoConteo = conteoActual + 1;
-
-  // 🆕 Validar máximo 3 reaperturas (conteo 4 máximo)
-  if (conteoActual >= 3) {
-    Alert.alert(
-      '⛔ Límite de conteos alcanzado',
-      'Ya se realizaron los 3 reaperturas permitidas (conteo 1, 2, 3 y 4).\n\n' +
-      'No se puede reabrir más. Debe finalizar el inventario.'
-    );
-    return;
-  }
-
-  Alert.alert(
-    `🔁 Reabrir inventario — Conteo ${nuevoConteo}`,
-    `Se reabrirá el inventario para el conteo ${nuevoConteo}.\n\n` +
-    `🏢 Sucursal: ${inv?.nombre_sucursal_inventario || 'N/A'}\n` +
-    `📋 Tipo: ${inv?.tipo || 'PARCIAL'}\n` +
-    `🔁 Conteo anterior: ${conteoActual}\n\n` +
-    `⚠️ Este es el último conteo disponible (máximo 4).\n\n` +
-    `Los usuarios deberán recontar solo los productos con diferencial ≠ 0.`,
-    [
-      { text: 'Cancelar', style: 'cancel' },
-      {
-        text: `Reabrir para conteo ${nuevoConteo}`,
-        onPress: async () => {
-          setReabriendoId(idApertura);
-          try {
-            const result = await finalizarInventario(
-              String(user?.id),
-              idApertura,
-              conteoActual,
-              false
-            );
-            if (result?.success) {
-              Alert.alert('✅ Inventario reabierto', `Conteo ${result.conteo_actual || nuevoConteo}.`);
-              await cargarEstadoInventario();
-            } else {
-              Alert.alert('❌ Error', result?.mensaje || 'No se pudo reabrir');
-            }
-          } catch (e) {
-            Alert.alert('❌ Error', e.message);
-          } finally {
-            setReabriendoId(null);
-          }
-        },
-      },
-    ]
-  );
-};  
-
-const exportToExcel = async (inv) => {
-  try {
-    const todosRaw = await getTomaInventario(null);
-    const idaperturainventario = inv?.idaperturainventario || inv?.id || null;
-
-    const todos = idaperturainventario
-      ? (todosRaw || []).filter((r) => String(r.idaperturainventario) === String(idaperturainventario))
-      : todosRaw || [];
-
-    if (!todos || todos.length === 0) {
-      Alert.alert('Error', 'No hay registros en la base de datos para exportar');
+    const idApertura = inv?.idaperturainventario || inv?.id;
+    if (!idApertura) {
+      Alert.alert('Error', 'No se encontró el identificador de apertura.');
       return;
     }
 
-    const pick = (obj, ...keys) => {
-      if (!obj) return undefined;
-      for (const k of keys) {
-        if (obj[k] !== undefined && obj[k] !== null) return obj[k];
-      }
-      return undefined;
-    };
+    const conteoActual = Number(inv?.conteo_actual || 1);
+    const nuevoConteo = conteoActual + 1;
 
-    const fmtFecha = (f) => {
-      if (!f) return '-';
-      try {
-        const s = String(f);
-        const d = new Date(f);
-        if (!isNaN(d.getTime())) {
-          const yyyy = d.getFullYear();
-          const mm = String(d.getMonth() + 1).padStart(2, '0');
-          const dd = String(d.getDate()).padStart(2, '0');
-          return `${yyyy}-${mm}-${dd}`;
-        }
-        return s.split('T')[0];
-      } catch {
-        return String(f);
-      }
-    };
-
-    const fmtDateTime = (f) => {
-      if (!f) return '-';
-      try {
-        const d = new Date(f);
-        if (!isNaN(d.getTime())) return d.toLocaleString();
-      } catch {}
-      return String(f);
-    };
-
-    const getConteo = (r) =>
-      Number(pick(r, 'conteo', 'Conteo', 'num_conteo', 'numConteo', 'NUM_CONTEO') || 1);
-
-    const porGrupo = new Map();
-    todos.forEach((r) => {
-      const idProd = String(pick(r, 'idproducto', 'idProducto', 'IdProducto') ?? '0').trim();
-      const numLote = String(pick(r, 'numLote', 'NumLote', 'numeroLote') ?? 'N/A').trim();
-      const key = `${idProd}__${numLote.toUpperCase()}`;
-      if (!porGrupo.has(key)) porGrupo.set(key, []);
-      porGrupo.get(key).push(r);
-    });
-
-    const data = [];
-    let contador = 1;
-
-    const gruposOrdenados = Array.from(porGrupo.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-
-    gruposOrdenados.forEach(([key, arr]) => {
-      const first = arr[0];
-      const idProd = String(pick(first, 'idproducto', 'idProducto') ?? '0').trim();
-      const numLote = String(pick(first, 'numLote', 'NumLote') ?? 'N/A').trim();
-      const cantExist = Math.max(
-        ...arr.map((r) => parseFloat(pick(r, 'cantExistencial', 'CantExistencial') ?? 0) || 0)
-      );
-
-      const c1 = arr.filter((r) => getConteo(r) === 1).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
-      const c2 = arr.filter((r) => getConteo(r) === 2).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
-      const c3 = arr.filter((r) => getConteo(r) === 3).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
-     
-const total = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
-      const dif = total - cantExist;
-const hechos = [c1, c2, c3].filter((v) => v > 0).length;
-      const recon = dif !== 0 && hechos < 4 ? 'SI' : 'NO';
-
-      const ubicaciones = [...new Set(arr.map((r) => pick(r, 'ubicacion', 'Ubicacion')).filter((u) => u && u !== '-'))];
-      const usuarios = [...new Set(arr.map((r) => pick(r, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado', 'UsuarioRegistro', 'usuarioRegistro')).filter(Boolean))];
-      const sucursalesDest = [...new Set(arr.map((r) => pick(r, 'sucursal_destino')).filter(Boolean))];
-
-      const detalleConteo = (n) =>
-        arr
-          .filter((r) => getConteo(r) === n && (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0) > 0)
-          .map((r) => {
-            const u = pick(r, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado', 'UsuarioRegistro');
-            const ub = pick(r, 'ubicacion', 'Ubicacion') || '-';
-            const f = fmtDateTime(pick(r, 'fechaRegistro', 'FechaRegistro'));
-            return `${u || '-'} (${ub}, ${f})`;
-          })
-          .join(' / ') || '-';
-
-      data.push({
-        '#': contador++,
-        Tipo_Inventario: inv?.tipo || 'N/A',
-        Almacen: '',
-        Codigo_Barras: pick(first, 'codigoBarra', 'CodigoBarra', 'codigobarra') || '-',
-        idproducto: idProd,
-        Producto: pick(first, 'descripcion', 'Descripcion') || 'Sin descripción',
-        Lote: numLote,
-        Fecha_Recepcion: fmtFecha(pick(first, 'fechaRecepcion', 'FechaRecepcion')),
-        Sucursal_Origen: pick(first, 'nombresucursal', 'nombresucursal_logueado') || '-',
-        Sucursal_Destino: sucursalesDest.length > 0 ? sucursalesDest.join(' / ') : '-',
-        Ubicaciones: ubicaciones.length > 0 ? ubicaciones.join(' / ') : '-',
-        Cantidad_Existencial: cantExist,
-        Cantidad_Registrada_Total: total,
-        diferencial: dif,
-        Conteo_1: c1,
-        Conteo_2: c2,
-        Conteo_3: c3,
-       
-        Reconteo_Requerido: recon,
-        Detalle_Conteo_1: detalleConteo(1),
-        Detalle_Conteo_2: detalleConteo(2),
-        Detalle_Conteo_3: detalleConteo(3),
-  
-        Usuarios_Que_Aportaron: usuarios.length > 0 ? usuarios.join(' / ') : '-',
-        Fecha_Registro: fmtDateTime(pick(first, 'fechaRegistro', 'FechaRegistro')),
-        Fecha_Actualizacion: fmtDateTime(pick(first, 'fechaActualizacion', 'FechaActualizacion')),
-      });
-    });
-
-    const ws = XLSX.utils.json_to_sheet(data);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Inventario');
-
-    ws['!cols'] = [
-      { wch: 5 }, { wch: 14 }, { wch: 20 }, { wch: 15 }, { wch: 10 }, { wch: 40 },
-      { wch: 14 }, { wch: 14 }, { wch: 25 }, { wch: 22 }, { wch: 25 },
-      { wch: 14 }, { wch: 18 }, { wch: 14 },
-      { wch: 10 }, { wch: 10 }, { wch: 10 },
-      { wch: 14 }, { wch: 35 }, { wch: 35 }, { wch: 35 },
-      { wch: 30 }, { wch: 20 }, { wch: 20 },
-    ];
-
-    const excelBase64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
-    const fileName = `Inventario_${idaperturainventario}.xlsx`;
-    const fileUri = FileSystem.cacheDirectory + fileName;
-
-    await FileSystem.writeAsStringAsync(fileUri, excelBase64, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(fileUri, {
-        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        dialogTitle: 'Compartir inventario',
-      });
-    } else {
-      Alert.alert('Error', 'No se puede compartir en este dispositivo');
+    if (conteoActual >= 3) {
+      Alert.alert('⛔ Límite de conteos alcanzado', 'Ya se realizaron las 3 reaperturas permitidas.');
+      return;
     }
-  } catch (error) {
-    console.error('Error:', error);
-    Alert.alert('Error', 'No se pudo exportar: ' + error.message);
-  }
-};
+
+    Alert.alert(
+      `🔁 Reabrir inventario — Conteo ${nuevoConteo}`,
+      `Se reabrirá el inventario para el conteo ${nuevoConteo}.\n\n` +
+      `🏢 Sucursal: ${inv?.nombre_sucursal_inventario || 'N/A'}\n` +
+      `📋 Tipo: ${inv?.tipo || 'PARCIAL'}\n` +
+      `🔁 Conteo anterior: ${conteoActual}\n\n` +
+      `⚠️ Este es el último conteo disponible (máximo 4).`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: `Reabrir para conteo ${nuevoConteo}`,
+          onPress: async () => {
+            setReabriendoId(idApertura);
+            try {
+              const result = await finalizarInventario(String(user?.id), idApertura, conteoActual, false);
+              if (result?.success) {
+                Alert.alert('✅ Inventario reabierto', `Conteo ${result.conteo_actual || nuevoConteo}.`);
+                await cargarEstadoInventario();
+              } else {
+                Alert.alert('❌ Error', result?.mensaje || 'No se pudo reabrir');
+              }
+            } catch (e) {
+              Alert.alert('❌ Error', e.message);
+            } finally {
+              setReabriendoId(null);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   // ==========================================
-  // FUNCIÓN PARA FORMATO OFICIAL (NO DROGUERÍA)
+  // EXPORTAR EXCEL (CONTEOS) - ORIGINAL
+  // ==========================================
+  const exportToExcel = async (inv) => {
+    try {
+      const todosRaw = await getTomaInventario(null);
+      const idaperturainventario = inv?.idaperturainventario || inv?.id || null;
+
+      const todos = idaperturainventario
+        ? (todosRaw || []).filter((r) => String(r.idaperturainventario) === String(idaperturainventario))
+        : todosRaw || [];
+
+      if (!todos || todos.length === 0) {
+        Alert.alert('Error', 'No hay registros en la base de datos para exportar');
+        return;
+      }
+
+      const pick = (obj, ...keys) => {
+        if (!obj) return undefined;
+        for (const k of keys) {
+          if (obj[k] !== undefined && obj[k] !== null) return obj[k];
+        }
+        return undefined;
+      };
+
+      const fmtFecha = (f) => {
+        if (!f) return '-';
+        try {
+          const s = String(f);
+          const d = new Date(f);
+          if (!isNaN(d.getTime())) {
+            const yyyy = d.getFullYear();
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            return `${yyyy}-${mm}-${dd}`;
+          }
+          return s.split('T')[0];
+        } catch { return String(f); }
+      };
+
+      const fmtDateTime = (f) => {
+        if (!f) return '-';
+        try {
+          const d = new Date(f);
+          if (!isNaN(d.getTime())) return d.toLocaleString();
+        } catch {}
+        return String(f);
+      };
+
+      const getConteo = (r) => Number(pick(r, 'conteo', 'Conteo', 'num_conteo', 'numConteo', 'NUM_CONTEO') || 1);
+
+      const porGrupo = new Map();
+      todos.forEach((r) => {
+        const idProd = String(pick(r, 'idproducto', 'idProducto', 'IdProducto') ?? '0').trim();
+        const numLote = String(pick(r, 'numLote', 'NumLote', 'numeroLote') ?? 'N/A').trim();
+        const key = `${idProd}__${numLote.toUpperCase()}`;
+        if (!porGrupo.has(key)) porGrupo.set(key, []);
+        porGrupo.get(key).push(r);
+      });
+
+      const data = [];
+      let contador = 1;
+      const gruposOrdenados = Array.from(porGrupo.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+
+      gruposOrdenados.forEach(([key, arr]) => {
+        const first = arr[0];
+        const idProd = String(pick(first, 'idproducto', 'idProducto') ?? '0').trim();
+        const numLote = String(pick(first, 'numLote', 'NumLote') ?? 'N/A').trim();
+        const cantExist = Math.max(...arr.map((r) => parseFloat(pick(r, 'cantExistencial', 'CantExistencial') ?? 0) || 0));
+        const c1 = arr.filter((r) => getConteo(r) === 1).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
+        const c2 = arr.filter((r) => getConteo(r) === 2).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
+        const c3 = arr.filter((r) => getConteo(r) === 3).reduce((s, r) => s + (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0), 0);
+        const total = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
+        const dif = total - cantExist;
+        const hechos = [c1, c2, c3].filter((v) => v > 0).length;
+        const recon = dif !== 0 && hechos < 4 ? 'SI' : 'NO';
+        const ubicaciones = [...new Set(arr.map((r) => pick(r, 'ubicacion', 'Ubicacion')).filter((u) => u && u !== '-'))];
+        const usuarios = [...new Set(arr.map((r) => pick(r, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado', 'UsuarioRegistro', 'usuarioRegistro')).filter(Boolean))];
+        const sucursalesDest = [...new Set(arr.map((r) => pick(r, 'sucursal_destino')).filter(Boolean))];
+
+        const detalleConteo = (n) =>
+          arr.filter((r) => getConteo(r) === n && (parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0) > 0)
+            .map((r) => {
+              const u = pick(r, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado', 'UsuarioRegistro');
+              const ub = pick(r, 'ubicacion', 'Ubicacion') || '-';
+              const f = fmtDateTime(pick(r, 'fechaRegistro', 'FechaRegistro'));
+              return `${u || '-'} (${ub}, ${f})`;
+            }).join(' / ') || '-';
+
+        data.push({
+          '#': contador++,
+          Tipo_Inventario: inv?.tipo || 'N/A',
+          Almacen: '',
+          Codigo_Barras: pick(first, 'codigoBarra', 'CodigoBarra', 'codigobarra') || '-',
+          idproducto: idProd,
+          Producto: pick(first, 'descripcion', 'Descripcion') || 'Sin descripción',
+          Lote: numLote,
+          Fecha_Recepcion: fmtFecha(pick(first, 'fechaRecepcion', 'FechaRecepcion')),
+          Sucursal_Origen: pick(first, 'nombresucursal', 'nombresucursal_logueado') || '-',
+          Sucursal_Destino: sucursalesDest.length > 0 ? sucursalesDest.join(' / ') : '-',
+          Ubicaciones: ubicaciones.length > 0 ? ubicaciones.join(' / ') : '-',
+          Cantidad_Existencial: cantExist,
+          Cantidad_Registrada_Total: total,
+          diferencial: dif,
+          Conteo_1: c1,
+          Conteo_2: c2,
+          Conteo_3: c3,
+          Reconteo_Requerido: recon,
+          Detalle_Conteo_1: detalleConteo(1),
+          Detalle_Conteo_2: detalleConteo(2),
+          Detalle_Conteo_3: detalleConteo(3),
+          Usuarios_Que_Aportaron: usuarios.length > 0 ? usuarios.join(' / ') : '-',
+          Fecha_Registro: fmtDateTime(pick(first, 'fechaRegistro', 'FechaRegistro')),
+          Fecha_Actualizacion: fmtDateTime(pick(first, 'fechaActualizacion', 'FechaActualizacion')),
+        });
+      });
+
+      const ws = XLSX.utils.json_to_sheet(data);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Inventario');
+      ws['!cols'] = [
+        { wch: 5 }, { wch: 14 }, { wch: 20 }, { wch: 15 }, { wch: 10 }, { wch: 40 },
+        { wch: 14 }, { wch: 14 }, { wch: 25 }, { wch: 22 }, { wch: 25 },
+        { wch: 14 }, { wch: 18 }, { wch: 14 },
+        { wch: 10 }, { wch: 10 }, { wch: 10 },
+        { wch: 14 }, { wch: 35 }, { wch: 35 }, { wch: 35 },
+        { wch: 30 }, { wch: 20 }, { wch: 20 },
+      ];
+
+      const excelBase64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+      const fileName = `Inventario_${idaperturainventario}.xlsx`;
+      const fileUri = FileSystem.cacheDirectory + fileName;
+
+      await FileSystem.writeAsStringAsync(fileUri, excelBase64, { encoding: FileSystem.EncodingType.Base64 });
+
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(fileUri, {
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          dialogTitle: 'Compartir inventario',
+        });
+      } else {
+        Alert.alert('Error', 'No se puede compartir en este dispositivo');
+      }
+    } catch (error) {
+      console.error('Error:', error);
+      Alert.alert('Error', 'No se pudo exportar: ' + error.message);
+    }
+  };
+
+  // ==========================================
+  // FORMATO OFICIAL (NO DROGUERÍA) - ORIGINAL
   // ==========================================
   const handleExportarExcelFormato = async (inv) => {
     const idApertura = inv?.idaperturainventario || inv?.id;
@@ -320,9 +290,7 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
 
     setExportingId(idApertura);
     try {
-      const urlLogo =
-        'https://drive.usercontent.google.com/download?id=14E2B3ANYoAygTxZI7iv4K24VNpVue_Ep&export=view&authuser=0';
-
+      const urlLogo = 'https://drive.usercontent.google.com/download?id=14E2B3ANYoAygTxZI7iv4K24VNpVue_Ep&export=view&authuser=0';
       const dataApi = await obtenerHistoricoTomaInventario(idApertura);
 
       if (!dataApi || dataApi.length === 0) {
@@ -336,18 +304,13 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
         const stockSistema = parseFloat(item.cantExistencial) || 0;
         const stockFisico = parseFloat(item.cant_Nueva) || 0;
         const diferencia = stockFisico - stockSistema;
-
         let fechaVcto = '';
         if (item.fechaValidez) {
           const dateStr = String(item.fechaValidez).split('T')[0];
           const parts = dateStr.split('-');
-          if (parts.length === 3) {
-            fechaVcto = `${parts[2]}/${parts[1]}/${parts[0]}`;
-          } else {
-            fechaVcto = dateStr;
-          }
+          if (parts.length === 3) fechaVcto = `${parts[2]}/${parts[1]}/${parts[0]}`;
+          else fechaVcto = dateStr;
         }
-
         let colorDif = 'black';
         if (diferencia > 0) colorDif = 'blue';
         if (diferencia < 0) colorDif = 'red';
@@ -389,12 +352,8 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
               <td rowspan="3" class="cuadro-logo" style="width: 15%; height: 80px;">
                  <img src="${urlLogo}" width="90" height="80" style="display: block; margin: 0 auto; object-fit: contain;" />
               </td>
-              <td colspan="6" style="border: 1px solid #000; text-align: center; font-weight: bold; font-size: 14px; height: 40px;">
-                HOJA DE TOMA DE INVENTARIO
-              </td>
-              <td colspan="2" class="celda-normal" style="width: 20%;">
-                <b>Código:</b> F.QF.GF.003
-              </td>
+              <td colspan="6" style="border: 1px solid #000; text-align: center; font-weight: bold; font-size: 14px; height: 40px;">HOJA DE TOMA DE INVENTARIO</td>
+              <td colspan="2" class="celda-normal" style="width: 20%;"><b>Código:</b> F.QF.GF.003</td>
             </tr>
             <tr>
               <td colspan="3" class="celda-header">Tipo de documento:</td>
@@ -426,9 +385,7 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
               <td colspan="7" class="celda-normal">${horaInicio}</td>
             </tr>
             <tr>
-              <td colspan="9" class="celda-normal" style="text-align: right; font-style: italic; font-size: 12px;">
-                Fecha de Descarga: ${fechaDescarga}
-              </td>
+              <td colspan="9" class="celda-normal" style="text-align: right; font-style: italic; font-size: 12px;">Fecha de Descarga: ${fechaDescarga}</td>
             </tr>
             <tr>
               <td class="celda-header" style="width: 5%; text-align: center;">Ítem</td>
@@ -450,10 +407,7 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
 
       const fileName = `TomaInventario_${idApertura}.xls`;
       const fileUri = FileSystem.documentDirectory + fileName;
-
-      await FileSystem.writeAsStringAsync(fileUri, htmlContent, {
-        encoding: FileSystem.EncodingType.UTF8,
-      });
+      await FileSystem.writeAsStringAsync(fileUri, htmlContent, { encoding: FileSystem.EncodingType.UTF8 });
 
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(fileUri, {
@@ -470,7 +424,7 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
   };
 
   // ==========================================
-  // FUNCIÓN PARA DROGUERÍA
+  // EXPORTAR DROGUERÍA - ORIGINAL
   // ==========================================
   const handleExportarExcel = async (inv) => {
     const idApertura = inv?.idaperturainventario || inv?.id;
@@ -507,16 +461,15 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
     return Number(sucursalId) === 66 || (sucursalNombre || '').toUpperCase().includes('DROGUERIA');
   };
 
-  const conectarInventario = () => {
-    if (!inventario || inventario.estado !== 'INICIADO') {
+  const entrarAlInventario = (invSeleccionado) => {
+    if (!invSeleccionado || invSeleccionado.estado !== 'INICIADO') {
       Alert.alert('Inventario no disponible', 'No hay un inventario activo en tu sucursal.');
       return;
     }
 
     if (!isAdmin) {
       const sucursalUsuario = user?.sucursalNombre || '';
-      const sucursalInventario = inventario?.nombre_sucursal_inventario || '';
-
+      const sucursalInventario = invSeleccionado?.nombre_sucursal_inventario || '';
       if (sucursalUsuario !== sucursalInventario) {
         Alert.alert(
           '⛔ Sucursal no coincide',
@@ -527,32 +480,17 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
       }
     }
 
-    const esDrog =
-      esSucursalDrogueria(user?.sucursalId, user?.sucursalNombre) ||
-      esSucursalDrogueria(inventario?.idsucursal_inventario, inventario?.nombre_sucursal_inventario);
+    const esDrog = esSucursalDrogueria(user?.sucursalId, user?.sucursalNombre) || 
+                   esSucursalDrogueria(invSeleccionado?.idsucursal_inventario, invSeleccionado?.nombre_sucursal_inventario);
     const targetScreen = esDrog ? 'InventoryDrogueria' : 'Inventory';
 
     navigation.replace(targetScreen, {
       user: user,
-      inventarioActivo: inventario,
+      inventarioActivo: invSeleccionado,
     });
   };
 
-  const esMismaSucursal = (inv, user) => {
-    const esDrogUser = esSucursalDrogueria(user?.sucursalId, user?.sucursalNombre);
-    const esDrogInv = esSucursalDrogueria(inv?.idsucursal_inventario, inv?.nombre_sucursal_inventario);
-    if (esDrogUser && esDrogInv) return true;
-
-    if (inv?.idsucursal_inventario && user?.sucursalId) {
-      if (String(inv.idsucursal_inventario) === String(user.sucursalId)) return true;
-    }
-
-    const nombreInv = (inv?.nombre_sucursal_inventario || '').toLowerCase().trim();
-    const nombreUser = (user?.sucursalNombre || '').toLowerCase().trim();
-    return nombreInv === nombreUser || nombreInv.includes(nombreUser) || nombreUser.includes(nombreInv);
-  };
-
- const crearNuevoInventario = () => {
+  const crearNuevoInventario = () => {
     const esDrog = esSucursalDrogueria(user?.sucursalId, user?.sucursalNombre);
     const targetScreen = esDrog ? 'InventoryDrogueria' : 'Inventory';
 
@@ -571,6 +509,19 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
     );
   }
 
+  // 🆕 FILTRO DE INVENTARIOS DE LA SUCURSAL
+  const idSucursalUser = String(user?.sucursalId || user?.idsucursal || '').trim();
+  const nombreSucursalUser = (user?.sucursalNombre || '').toLowerCase().trim();
+
+  const inventariosDeLaSucursal = inventariosActivos.filter((inv) => {
+    if (inv.estado !== 'INICIADO') return false;
+    const idInv = String(inv.idsucursal_inventario || '').trim();
+    const nombreInv = (inv.nombre_sucursal_inventario || '').toLowerCase().trim();
+    
+    if (idSucursalUser && idInv && idSucursalUser === idInv) return true;
+    return nombreInv === nombreSucursalUser || (nombreInv && nombreSucursalUser && (nombreInv.includes(nombreSucursalUser) || nombreSucursalUser.includes(nombreInv)));
+  });
+
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
       <Text style={styles.title}>📋 Estado del Inventario</Text>
@@ -583,8 +534,7 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
           {inventariosActivos.map((inv, index) => {
             const nombreInv = (inv.nombre_sucursal_inventario || '').toLowerCase().trim();
             const nombreUser = (user?.sucursalNombre || '').toLowerCase().trim();
-            const esSucursalActual =
-              nombreInv === nombreUser || nombreInv.includes(nombreUser) || nombreUser.includes(nombreInv);
+            const esSucursalActual = nombreInv === nombreUser || nombreInv.includes(nombreUser) || nombreUser.includes(nombreInv);
             const esDrog = esSucursalDrogueria(inv?.idsucursal_inventario, inv?.nombre_sucursal_inventario);
             const idApertura = inv.idaperturainventario || inv.id;
             const isExportingThis = exportingId === idApertura;
@@ -597,11 +547,7 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
                 style={[styles.inventarioItem, esSucursalActual && styles.inventarioItemActual]}
                 onPress={() => {
                   if (inv.estado === 'INICIADO') {
-                    const targetScreen = esDrog ? 'InventoryDrogueria' : 'Inventory';
-                    navigation.replace(targetScreen, {
-                      user: user,
-                      inventarioActivo: inv,
-                    });
+                    entrarAlInventario(inv);
                   }
                 }}
                 disabled={inv.estado !== 'INICIADO'}
@@ -610,120 +556,42 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
                   <Text style={styles.inventarioNombre}>
                     {esSucursalActual ? '⭐ ' : '🏢 '} {inv.nombre_sucursal_inventario || 'Sin sucursal'}
                   </Text>
-                  <Text
-                    style={[
-                      styles.inventarioEstado,
-                      inv.estado === 'INICIADO' && styles.estadoBadgeVerde,
-                      inv.estado === 'FINALIZADO' && styles.estadoBadgeRojo,
-                      inv.estado === 'PENDIENTE' && styles.estadoBadgeAmarillo,
-                    ]}
-                  >
-                    {inv.estado === 'INICIADO'
-                      ? '🟢 EN CURSO'
-                      : inv.estado === 'FINALIZADO'
-                      ? '🔴 FINALIZADO'
-                      : '🟡 PENDIENTE'}
+                  <Text style={[styles.inventarioEstado, inv.estado === 'INICIADO' && styles.estadoBadgeVerde, inv.estado === 'FINALIZADO' && styles.estadoBadgeRojo, inv.estado === 'PENDIENTE' && styles.estadoBadgeAmarillo]}>
+                    {inv.estado === 'INICIADO' ? '🟢 EN CURSO' : inv.estado === 'FINALIZADO' ? '🔴 FINALIZADO' : '🟡 PENDIENTE'}
                   </Text>
                 </View>
                 <View style={styles.inventarioDetalles}>
-  <Text style={styles.inventarioTipo}>📋 {inv.tipo || 'PARCIAL'}</Text>
-<Text style={styles.inventarioTipo}>
-  🏬 Almacén:{' '}
-  {inv.idtipoalmacen
-    ? almacenesMap[String(inv.idtipoalmacen)] || `Almacén ${inv.idtipoalmacen}`
-    : '*'}
-</Text>
-  {inv.fecha_inicio && (
-    <Text style={styles.inventarioFecha}>
-      📅 Inicio: {new Date(inv.fecha_inicio).toLocaleString()}
-    </Text>
-  )}
-  <Text style={styles.inventarioTipo}>🔁 Conteo {conteoActual}</Text>
-  {esSucursalActual && (
-    <Text style={styles.inventarioActualTag}>⭐ Sucursal actual</Text>
-  )}
-  {inv.estado === 'INICIADO' && esSucursalActual && (
-    <Text style={styles.inventarioClickTag}>👆 Toca para ingresar</Text>
-  )}
-</View>
+                  <Text style={styles.inventarioTipo}>📋 {inv.tipo || 'PARCIAL'}</Text>
+                  <Text style={styles.inventarioTipo}>
+                    🏬 Almacén: {inv.idtipoalmacen ? almacenesMap[String(inv.idtipoalmacen)] || `Almacén ${inv.idtipoalmacen}` : '*'}
+                  </Text>
+                  {inv.fecha_inicio && <Text style={styles.inventarioFecha}>📅 Inicio: {new Date(inv.fecha_inicio).toLocaleString()}</Text>}
+                  <Text style={styles.inventarioTipo}>🔁 Conteo {conteoActual}</Text>
+                  {esSucursalActual && <Text style={styles.inventarioActualTag}>⭐ Sucursal actual</Text>}
+                  {inv.estado === 'INICIADO' && esSucursalActual && <Text style={styles.inventarioClickTag}>👆 Toca para ingresar</Text>}
+                </View>
 
-                {/* Exportar Excel Droguería */}
                 {esDrog && (
                   <View style={styles.cardActionsContainer}>
-                    <TouchableOpacity
-                      style={styles.exportCardBtn}
-                      onPress={() => handleExportarExcel(inv)}
-                      disabled={isExportingThis}
-                    >
-                      {isExportingThis ? (
-                        <View style={styles.btnRow}>
-                          <ActivityIndicator size="small" color="#fff" />
-                          <Text style={styles.exportCardBtnText}> Generando...</Text>
-                        </View>
-                      ) : (
-                        <Text style={styles.exportCardBtnText}>📊 Exportar Excel</Text>
-                      )}
+                    <TouchableOpacity style={styles.exportCardBtn} onPress={() => handleExportarExcel(inv)} disabled={isExportingThis}>
+                      {isExportingThis ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.exportCardBtnText}>📊 Exportar Excel</Text>}
                     </TouchableOpacity>
                   </View>
                 )}
-
-                {/* Exportar Formato Oficial (no droguería) */}
                 {!esDrog && (
                   <View style={styles.cardActionsContainer}>
-                    <TouchableOpacity
-                      style={[styles.exportCardBtn, { backgroundColor: '#2980b9' }]}
-                      onPress={() => handleExportarExcelFormato(inv)}
-                      disabled={isExportingThis}
-                    >
-                      {isExportingThis ? (
-                        <View style={styles.btnRow}>
-                          <ActivityIndicator size="small" color="#fff" />
-                          <Text style={styles.exportCardBtnText}> Generando...</Text>
-                        </View>
-                      ) : (
-                        <Text style={styles.exportCardBtnText}>📑 Formato Oficial</Text>
-                      )}
+                    <TouchableOpacity style={[styles.exportCardBtn, { backgroundColor: '#2980b9' }]} onPress={() => handleExportarExcelFormato(inv)} disabled={isExportingThis}>
+                      {isExportingThis ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.exportCardBtnText}>📑 Formato Oficial</Text>}
+                    </TouchableOpacity>
+                    <TouchableOpacity style={[styles.exportCardBtn, { backgroundColor: '#e67e22', marginLeft: 8 }]} onPress={() => exportToExcel(inv)} disabled={isExportingThis}>
+                      {isExportingThis ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.exportCardBtnText}>📊 Exportar Excel</Text>}
                     </TouchableOpacity>
                   </View>
                 )}
-                {/* 🆕 Botón Exportar Excel con Conteo_1, Conteo_2, etc. */}
-{!esDrog && (
-  <View style={styles.cardActionsContainer}>
-    <TouchableOpacity
-      style={[styles.exportCardBtn, { backgroundColor: '#e67e22', marginLeft: 8 }]}
-      onPress={() => exportToExcel(inv)}
-      disabled={isExportingThis}
-    >
-      {isExportingThis ? (
-        <View style={styles.btnRow}>
-          <ActivityIndicator size="small" color="#fff" />
-          <Text style={styles.exportCardBtnText}> Generando...</Text>
-        </View>
-      ) : (
-        <Text style={styles.exportCardBtnText}>📊 Exportar Excel</Text>
-      )}
-    </TouchableOpacity>
-  </View>
-)}
-
-                {/* 🆕 Reabrir inventario FINALIZADO (solo admin) */}
                 {inv.estado === 'FINALIZADO' && isAdmin && Number(inv.conteo_actual || 1) < 3 && (
                   <View style={styles.cardActionsContainer}>
-                    <TouchableOpacity
-                      style={[styles.exportCardBtn, { backgroundColor: '#f39c12' }]}
-                      onPress={() => handleReabrirInventario(inv)}
-                      disabled={isReabriendoThis}
-                    >
-                      {isReabriendoThis ? (
-                        <View style={styles.btnRow}>
-                          <ActivityIndicator size="small" color="#fff" />
-                          <Text style={styles.exportCardBtnText}> Reabriendo...</Text>
-                        </View>
-                      ) : (
-                        <Text style={styles.exportCardBtnText}>
-   🔁 Reabrir para Conteo {(Number(inv.conteo_actual) || 1) + 1}
-                        </Text>
-                      )}
+                    <TouchableOpacity style={[styles.exportCardBtn, { backgroundColor: '#f39c12' }]} onPress={() => handleReabrirInventario(inv)} disabled={isReabriendoThis}>
+                      {isReabriendoThis ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.exportCardBtnText}>🔁 Reabrir para Conteo {Number(inv.conteo_actual) + 1}</Text>}
                     </TouchableOpacity>
                   </View>
                 )}
@@ -739,159 +607,44 @@ const hechos = [c1, c2, c3].filter((v) => v > 0).length;
         </TouchableOpacity>
       )}
 
-      {inventario && inventario.estado === 'INICIADO' ? (
-        <TouchableOpacity style={styles.card} onPress={conectarInventario}>
-          <Text style={styles.cardTitle}>📦 Inventario en tu sucursal</Text>
-          <Text style={styles.cardInfo}>📋 Tipo: {inventario.tipo || 'PARCIAL'}</Text>
-          <Text style={styles.cardInfo}>🔁 Conteo: {Number(inventario.conteo_actual || 1)}</Text>
-          <Text style={styles.cardInfo}>📅 Inicio: {new Date(inventario.fecha_inicio).toLocaleString()}</Text>
-          {inventario.fecha_fin && (
-            <Text style={styles.cardInfo}>🏁 Fin: {new Date(inventario.fecha_fin).toLocaleString()}</Text>
-          )}
-          <Text style={styles.cardInfo}>🏢 Sucursal: {inventario.nombre_sucursal_inventario || 'N/A'}</Text>
-          <Text style={styles.cardStatus}>🟢 Estado: {inventario.estado}</Text>
+      {/* 🆕 RENDERIZADO DE TODAS LAS TARJETAS DE LA SUCURSAL */}
+      {inventariosDeLaSucursal.length > 0 ? (
+        inventariosDeLaSucursal.map((inv, index) => (
+          <TouchableOpacity key={index} style={styles.card} onPress={() => entrarAlInventario(inv)}>
+            <Text style={styles.cardTitle}>📦 Inventario en tu sucursal</Text>
+            <Text style={styles.cardInfo}>🏬 Almacén: {almacenesMap[String(inv.idtipoalmacen)] || `Almacén ${inv.idtipoalmacen}`}</Text>
+            <Text style={styles.cardInfo}>📋 Tipo: {inv.tipo || 'PARCIAL'}</Text>
+            <Text style={styles.cardInfo}>🔁 Conteo: {Number(inv.conteo_actual || 1)}</Text>
+            <Text style={styles.cardInfo}>📅 Inicio: {new Date(inv.fecha_inicio).toLocaleString()}</Text>
+            <Text style={styles.cardInfo}>🏢 Sucursal: {inv.nombre_sucursal_inventario || 'N/A'}</Text>
+            <Text style={styles.cardStatus}>🟢 Estado: {inv.estado}</Text>
 
-          {!isAdmin && (
-            <View
-              style={[
-                styles.sucursalMatch,
-                user?.sucursalNombre === inventario.nombre_sucursal_inventario
-                  ? styles.sucursalMatchOk
-                  : styles.sucursalMatchError,
-              ]}
-            >
-              <Text style={styles.sucursalMatchText}>
-                {user?.sucursalNombre === inventario.nombre_sucursal_inventario
-                  ? '✅ Las sucursales coinciden'
-                  : '❌ Las sucursales NO coinciden'}
+            <TouchableOpacity style={styles.connectButton} onPress={() => entrarAlInventario(inv)}>
+              <Text style={styles.connectButtonText}>
+                {isAdmin ? '🔗 Conectarse (Admin)' : '🔗 Conectarse al Inventario'}
               </Text>
-            </View>
-          )}
-
-          <TouchableOpacity
-            style={[
-              styles.connectButton,
-              !isAdmin && user?.sucursalNombre !== inventario.nombre_sucursal_inventario && styles.connectButtonDisabled,
-            ]}
-            onPress={conectarInventario}
-            disabled={!isAdmin && user?.sucursalNombre !== inventario.nombre_sucursal_inventario}
-          >
-            <Text style={styles.connectButtonText}>
-              {isAdmin ? '🔗 Conectarse (Admin)' : '🔗 Conectarse al Inventario'}
-            </Text>
-          </TouchableOpacity>
-
-          {esSucursalDrogueria(inventario?.idsucursal_inventario, inventario?.nombre_sucursal_inventario) && (
-            <TouchableOpacity
-              style={styles.exportCardBtnGrande}
-              onPress={() => handleExportarExcel(inventario)}
-              disabled={exportingId === (inventario.idaperturainventario || inventario.id)}
-            >
-              {exportingId === (inventario.idaperturainventario || inventario.id) ? (
-                <View style={styles.btnRow}>
-                  <ActivityIndicator size="small" color="#fff" />
-                  <Text style={styles.exportCardBtnText}> Generando Excel...</Text>
-                </View>
-              ) : (
-                <Text style={styles.exportCardBtnText}>📊 Exportar Reporte Excel</Text>
-              )}
             </TouchableOpacity>
-          )}
-        </TouchableOpacity>
-      ) : inventario && inventario.estado === 'FINALIZADO' && isAdmin ? (
-  <View style={styles.card}>
-    <Text style={styles.cardTitle}>🔒 Inventario Finalizado</Text>
-    <Text style={styles.cardInfo}>📋 Tipo: {inventario.tipo || 'PARCIAL'}</Text>
-    <Text style={styles.cardInfo}>🔁 Conteo: {Number(inventario.conteo_actual || 1)}</Text>
-    <Text style={styles.cardInfo}>🏢 Sucursal: {inventario.nombre_sucursal_inventario || 'N/A'}</Text>
-    {inventario.fecha_fin && (
-      <Text style={styles.cardInfo}>🏁 Fin: {new Date(inventario.fecha_fin).toLocaleString()}</Text>
-    )}
-
-    {/* 🆕 SOLO mostrar botón si conteo_actual < 4 */}
-    {Number(inventario.conteo_actual || 1) < 3? (
-      <TouchableOpacity
-        style={[styles.connectButton, { backgroundColor: '#f39c12' }]}
-        onPress={() => handleReabrirInventario(inventario)}
-        disabled={reabriendoId === (inventario.idaperturainventario || inventario.id)}
-      >
-        {reabriendoId === (inventario.idaperturainventario || inventario.id) ? (
-          <View style={styles.btnRow}>
-            <ActivityIndicator size="small" color="#fff" />
-            <Text style={styles.connectButtonText}> Reabriendo...</Text>
-          </View>
-        ) : (
-          <Text style={styles.connectButtonText}>
-            🔁 Reabrir para Conteo {Number(inventario.conteo_actual || 1) + 1}
-          </Text>
-        )}
-      </TouchableOpacity>
-    ) : (
-      <View style={{
-        marginTop: 15,
-        backgroundColor: '#f8d7da',
-        padding: 12,
-        borderRadius: 8,
-        alignItems: 'center',
-      }}>
-        <Text style={{ color: '#721c24', fontWeight: 'bold', fontSize: 13, textAlign: 'center' }}>
-          ⛔ Límite de conteos alcanzado (máximo 3)
-        </Text>
-        <Text style={{ color: '#721c24', fontSize: 11, textAlign: 'center', marginTop: 4 }}>
-          Ya se realizaron los 3 reaperturas permitidas. No se puede reabrir más.
-        </Text>
-      </View>
-    )}
-
-    {esSucursalDrogueria(inventario?.idsucursal_inventario, inventario?.nombre_sucursal_inventario) && (
-      <TouchableOpacity
-        style={styles.exportCardBtnGrande}
-        onPress={() => handleExportarExcel(inventario)}
-        disabled={exportingId === (inventario.idaperturainventario || inventario.id)}
-      >
-        {exportingId === (inventario.idaperturainventario || inventario.id) ? (
-          <View style={styles.btnRow}>
-            <ActivityIndicator size="small" color="#fff" />
-            <Text style={styles.exportCardBtnText}> Generando Excel...</Text>
-          </View>
-        ) : (
-          <Text style={styles.exportCardBtnText}>📊 Exportar Reporte Excel</Text>
-        )}
-      </TouchableOpacity>
-    )}
-  </View>
-) : (
+          </TouchableOpacity>
+        ))
+      ) : (
         <View style={styles.emptyContainer}>
           <Text style={styles.emptyIcon}>📭</Text>
           <Text style={styles.emptyTitle}>No hay inventario activo en tu sucursal</Text>
           <Text style={styles.emptyText}>
-            {isAdmin
-              ? 'Presione "CREAR NUEVO INVENTARIO" para iniciar uno.'
-              : 'Espere a que el administrador inicie un inventario en esta sucursal.'}
+            {isAdmin ? 'Presione "CREAR NUEVO INVENTARIO" para iniciar uno.' : 'Espere a que el administrador inicie un inventario.'}
           </Text>
         </View>
       )}
 
-      <TouchableOpacity
-        style={styles.logoutButton}
-        onPress={() => {
-          Alert.alert('Cerrar Sesión', '¿Está seguro de que desea cerrar sesión?', [
-            { text: 'Cancelar', style: 'cancel' },
-            {
-              text: 'Sí, salir',
-              style: 'destructive',
-              onPress: async () => {
-                try {
-                  await AsyncStorage.removeItem('@auth_credentials');
-                } catch (e) {
-                  console.error('Error limpiando sesión:', e);
-                }
-                navigation.replace('Login');
-              },
-            },
-          ]);
-        }}
-      >
+      <TouchableOpacity style={styles.logoutButton} onPress={() => {
+        Alert.alert('Cerrar Sesión', '¿Está seguro de que desea cerrar sesión?', [
+          { text: 'Cancelar', style: 'cancel' },
+          { text: 'Sí, salir', style: 'destructive', onPress: async () => {
+            await AsyncStorage.removeItem('@auth_credentials');
+            navigation.replace('Login');
+          }},
+        ]);
+      }}>
         <Text style={styles.logoutText}>🚪 Cerrar Sesión</Text>
       </TouchableOpacity>
     </ScrollView>
@@ -905,177 +658,43 @@ const styles = StyleSheet.create({
   loadingText: { marginTop: 10, fontSize: 16, color: '#7f8c8d' },
   title: { fontSize: 24, fontWeight: 'bold', textAlign: 'center', marginBottom: 10, color: '#2c3e50' },
   subtitle: { fontSize: 14, textAlign: 'center', marginBottom: 5, color: '#7f8c8d' },
-
-  inventariosContainer: {
-    backgroundColor: '#fff',
-    padding: 12,
-    borderRadius: 10,
-    marginBottom: 15,
-    elevation: 2,
-    borderWidth: 1,
-    borderColor: '#3498db',
-  },
-  inventariosTitle: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#2c3e50',
-    marginBottom: 10,
-    textAlign: 'center',
-  },
-  inventarioItem: {
-    backgroundColor: '#f8f9fa',
-    padding: 10,
-    borderRadius: 8,
-    marginBottom: 8,
-    borderLeftWidth: 4,
-    borderLeftColor: '#3498db',
-  },
-  inventarioItemActual: {
-    backgroundColor: '#e8f4fd',
-    borderLeftColor: '#27ae60',
-  },
-  inventarioHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  inventarioNombre: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#2c3e50',
-  },
-  inventarioEstado: {
-    fontSize: 10,
-    fontWeight: 'bold',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 10,
-    overflow: 'hidden',
-  },
-  inventarioDetalles: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 4,
-    gap: 10,
-    flexWrap: 'wrap',
-  },
-  inventarioTipo: {
-    fontSize: 11,
-    color: '#7f8c8d',
-  },
-  inventarioFecha: {
-    fontSize: 10,
-    color: '#95a5a6',
-  },
-  inventarioActualTag: {
-    fontSize: 9,
-    color: '#27ae60',
-    fontWeight: 'bold',
-    backgroundColor: '#e8f8f0',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  inventarioClickTag: {
-    fontSize: 9,
-    color: '#3498db',
-    fontWeight: 'bold',
-    backgroundColor: '#e8f4fd',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-
-  adminButton: {
-    backgroundColor: '#27ae60',
-    padding: 15,
-    borderRadius: 10,
-    alignItems: 'center',
-    marginBottom: 15,
-  },
+  inventariosContainer: { backgroundColor: '#fff', padding: 12, borderRadius: 10, marginBottom: 15, elevation: 2, borderWidth: 1, borderColor: '#3498db' },
+  inventariosTitle: { fontSize: 14, fontWeight: 'bold', color: '#2c3e50', marginBottom: 10, textAlign: 'center' },
+  inventarioItem: { backgroundColor: '#f8f9fa', padding: 10, borderRadius: 8, marginBottom: 8, borderLeftWidth: 4, borderLeftColor: '#3498db' },
+  inventarioItemActual: { backgroundColor: '#e8f4fd', borderLeftColor: '#27ae60' },
+  inventarioHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  inventarioNombre: { fontSize: 13, fontWeight: 'bold', color: '#2c3e50' },
+  inventarioEstado: { fontSize: 10, fontWeight: 'bold', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, overflow: 'hidden' },
+  inventarioDetalles: { flexDirection: 'row', alignItems: 'center', marginTop: 4, gap: 10, flexWrap: 'wrap' },
+  inventarioTipo: { fontSize: 11, color: '#7f8c8d' },
+  inventarioFecha: { fontSize: 10, color: '#95a5a6' },
+  inventarioActualTag: { fontSize: 9, color: '#27ae60', fontWeight: 'bold', backgroundColor: '#e8f8f0', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  inventarioClickTag: { fontSize: 9, color: '#3498db', fontWeight: 'bold', backgroundColor: '#e8f4fd', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  adminButton: { backgroundColor: '#27ae60', padding: 15, borderRadius: 10, alignItems: 'center', marginBottom: 15 },
   adminButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
-
-  card: { backgroundColor: '#fff', padding: 20, borderRadius: 10, elevation: 2 },
+  card: { backgroundColor: '#fff', padding: 20, borderRadius: 10, elevation: 2, marginBottom: 15 },
   cardTitle: { fontSize: 18, fontWeight: 'bold', color: '#2c3e50', marginBottom: 10 },
   cardInfo: { fontSize: 14, color: '#7f8c8d', marginTop: 5 },
   cardStatus: { fontSize: 14, fontWeight: 'bold', color: '#27ae60', marginTop: 10 },
-
-  sucursalMatch: {
-    marginTop: 10,
-    padding: 8,
-    borderRadius: 5,
-    alignItems: 'center',
-  },
-  sucursalMatchOk: {
-    backgroundColor: '#d4edda',
-  },
-  sucursalMatchError: {
-    backgroundColor: '#f8d7da',
-  },
-  sucursalMatchText: {
-    fontSize: 13,
-    fontWeight: 'bold',
-  },
-
-  connectButton: {
-    marginTop: 15,
-    backgroundColor: '#3498db',
-    padding: 15,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
+  sucursalMatch: { marginTop: 10, padding: 8, borderRadius: 5, alignItems: 'center' },
+  sucursalMatchOk: { backgroundColor: '#d4edda' },
+  sucursalMatchError: { backgroundColor: '#f8d7da' },
+  sucursalMatchText: { fontSize: 13, fontWeight: 'bold' },
+  connectButton: { marginTop: 15, backgroundColor: '#3498db', padding: 15, borderRadius: 8, alignItems: 'center' },
   connectButtonDisabled: { backgroundColor: '#95a5a6' },
   connectButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
-
   emptyContainer: { justifyContent: 'center', alignItems: 'center', paddingVertical: 30 },
   emptyIcon: { fontSize: 64, marginBottom: 10 },
   emptyTitle: { fontSize: 18, fontWeight: 'bold', color: '#2c3e50' },
   emptyText: { fontSize: 14, color: '#7f8c8d', textAlign: 'center' },
-
   logoutButton: { marginTop: 20, padding: 15, borderRadius: 10, alignItems: 'center' },
   logoutText: { color: '#e74c3c', fontWeight: 'bold', fontSize: 16 },
-
   estadoBadgeVerde: { backgroundColor: '#27ae60', color: '#fff' },
   estadoBadgeRojo: { backgroundColor: '#e74c3c', color: '#fff' },
   estadoBadgeAmarillo: { backgroundColor: '#f39c12', color: '#fff' },
-
-  cardActionsContainer: {
-    marginTop: 8,
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-  },
-  exportCardBtn: {
-    backgroundColor: '#27ae60',
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 6,
-    alignSelf: 'flex-end',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.2,
-    shadowRadius: 1.5,
-    elevation: 2,
-  },
-  exportCardBtnGrande: {
-    backgroundColor: '#27ae60',
-    marginTop: 10,
-    padding: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  exportCardBtnText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    fontSize: 12,
-  },
-  btnRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  cardActionsContainer: { marginTop: 8, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center' },
+  exportCardBtn: { backgroundColor: '#27ae60', paddingVertical: 6, paddingHorizontal: 12, borderRadius: 6, alignSelf: 'flex-end', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', elevation: 2 },
+  exportCardBtnGrande: { backgroundColor: '#27ae60', marginTop: 10, padding: 12, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  exportCardBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 12 },
+  btnRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
 });
