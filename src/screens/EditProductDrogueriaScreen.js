@@ -26,10 +26,17 @@ import { consolidarLotesDrogueria, obtenerTimestampFecha } from '../utils/drogue
  * La cantidadExistencial del grupo es la suma de los sublotes (para filtros).
  * En la tabla visual, cantidadExistencial permanece oculta.
  */
-const agruparLotes = (rawList, isEditMode = false, defaultSucursalId = 66, defaultSucursalNombre = 'Q. F. DROGUERIA') =>
+const agruparLotes = (
+  rawList,
+  isEditMode = false,
+  conteoActual = 1,
+  defaultSucursalId = 66,
+  defaultSucursalNombre = 'Q. F. DROGUERIA'
+) =>
   consolidarLotesDrogueria(rawList, {
     incluirProductoEnClave: false,
     isEditMode,
+    conteoActual,
     defaultSucursalId,
     defaultSucursalNombre,
   });
@@ -42,15 +49,29 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
     fromScanner, 
     idaperturainventario,
     inventarioActivo,
-    idubicacion
+    idubicacion,
+    conteoActual: conteoActualParam
   } = route.params || {};
 
   const idUbicacionFinal = idubicacion || route.params?.inventarioActivo?.idubicacion || inventarioActivo?.idubicacion || null;
   const idAperturaFinal = idaperturainventario || route.params?.inventarioActivo?.idaperturainventario || route.params?.inventarioActivo?.id || inventarioActivo?.idaperturainventario || inventarioActivo?.id || null;
-
-  const invActivoParaRegreso = route.params?.inventarioActivo || inventarioActivo || (
-    idAperturaFinal ? { idaperturainventario: idAperturaFinal, idubicacion: idUbicacionFinal } : null
+  const conteoActual = Number(
+    inventarioActivo?.conteo_actual ??
+    route.params?.inventarioActivo?.conteo_actual ??
+    conteoActualParam ??
+    1
   );
+
+  const invActivoParaRegreso = route.params?.inventarioActivo || inventarioActivo
+    ? {
+        ...(route.params?.inventarioActivo || inventarioActivo),
+        conteo_actual: conteoActual
+      }
+    : (
+        idAperturaFinal
+          ? { idaperturainventario: idAperturaFinal, idubicacion: idUbicacionFinal, conteo_actual: conteoActual }
+          : null
+      );
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -138,7 +159,8 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
 
         const lotesAgrupados = agruparLotes(
           rawLotesList, 
-          false, 
+          false,
+          conteoActual,
           user?.sucursalId || 66, 
           user?.sucursalNombre || 'Q. F. DROGUERIA'
         );
@@ -175,9 +197,9 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
         // ==========================================
         // CASO 2: EDITAR PRODUCTO YA INVENTARIADO
         // ==========================================
-        console.log('✏️ Droguería - Cargando producto ya inventariado:', barcode, 'Apertura:', idaperturainventario);
+        console.log('✏️ Droguería - Cargando producto ya inventariado:', barcode, 'Apertura:', idAperturaFinal, 'Conteo:', conteoActual);
 
-        const data = await obtenerProductoInventariadoDrogueria(barcode, idaperturainventario);
+        const data = await obtenerProductoInventariadoDrogueria(barcode, idAperturaFinal);
         console.log('📦 Producto inventariado obtenido:', data);
 
         const rawList = Array.isArray(data) ? data : (data ? [data] : []);
@@ -227,7 +249,8 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
 
         const lotesAgrupados = agruparLotes(
           rawList, 
-          true, 
+          true,
+          conteoActual,
           primerReg.idsucursal || user?.sucursalId || 66, 
           primerReg.nombresucursal || user?.sucursalNombre || 'Q. F. DROGUERIA'
         );
@@ -291,12 +314,19 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
   };
 
   // Filtrar lotes según el filtro seleccionado
+  // Incluye en CON_CANTIDAD también los lotes que tuvieron conteo físico > 0 en algún conteo
   const lotesFiltrados = lotes.filter(lote => {
     const cantExistencial = parseFloat(lote.cantidadExistencial) || 0;
+    const tuvoConteoPositivo =
+      (parseFloat(lote.stockFisico) || 0) > 0 ||
+      (lote.conteo1 ?? 0) > 0 ||
+      (lote.conteo2 ?? 0) > 0 ||
+      (lote.conteo3 ?? 0) > 0;
+
     if (filtroCantidad === 'CON_CANTIDAD') {
-      return cantExistencial > 0;
+      return cantExistencial > 0 || tuvoConteoPositivo;
     } else if (filtroCantidad === 'SIN_CANTIDAD') {
-      return cantExistencial <= 0;
+      return cantExistencial <= 0 && !tuvoConteoPositivo;
     }
     return true; // 'TODOS'
   });
@@ -361,7 +391,7 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
               nombresucursal: subLote.nombresucursal || 'Q. F. DROGUERIA'
             };
 
-            const res = await insertProductoInventariadoDrogueria(payload, user, idaperturainventario);
+            const res = await insertProductoInventariadoDrogueria(payload, user, idAperturaFinal, conteoActual);
             if (!res || !res.success) {
               exitoTotal = false;
               errores.push(`Lote ${subLote.numeroLote}: ${res?.message || 'Error al guardar'}`);
@@ -392,11 +422,11 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
         }
 
         if (exitoTotal) {
-          Alert.alert('✅ Éxito', 'Lotes registrados correctamente en el inventario.');
+          Alert.alert('✅ Éxito', `Lotes registrados correctamente en el conteo ${conteoActual}.`);
           navigation.navigate('InventoryDrogueria', {
             user: user,
             inventarioActivo: invActivoParaRegreso,
-            idaperturainventario: idaperturainventario,
+            idaperturainventario: idAperturaFinal,
             actualizarLista: true
           });
         } else {
@@ -404,26 +434,33 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
           navigation.navigate('InventoryDrogueria', {
             user: user,
             inventarioActivo: invActivoParaRegreso,
-            idaperturainventario: idaperturainventario,
+            idaperturainventario: idAperturaFinal,
             actualizarLista: true
           });
         }
       } else {
         // ==========================================
-        // GUARDAR: ACTUALIZACIÓN (EDICIÓN)
+        // GUARDAR: ACTUALIZACIÓN / RECONTEO (EDICIÓN)
         // ==========================================
-        console.log('✏️ Droguería - Actualizando filas modificadas...');
+        console.log(`✏️ Droguería - Guardando cambios (Conteo ${conteoActual})...`);
 
         const sububicacionCambio = sububicacion.trim() !== sububicacionOriginal.trim();
-        // Identificar qué filas fueron modificadas por el usuario
-        const filasModificadas = lotes.filter(lote => lote.isModified);
+        // En reconteo (C2/C3), considerar solo filas donde se ingresó un valor numérico válido (incluyendo '0')
+        const filasModificadas = lotes.filter(lote => {
+          if (!lote.isModified) return false;
+          if (conteoActual >= 2) {
+            const valStr = String(lote.cantInput ?? '').trim();
+            return valStr !== '' && !isNaN(parseFloat(valStr));
+          }
+          return true;
+        });
 
         if (filasModificadas.length === 0 && !sububicacionCambio) {
           Alert.alert('Información', 'No se realizaron cambios en las cantidades ni en las sububicaciones.');
           navigation.navigate('InventoryDrogueria', { 
             user: user,
             inventarioActivo: invActivoParaRegreso,
-            idaperturainventario: idaperturainventario 
+            idaperturainventario: idAperturaFinal 
           });
           setSaving(false);
           return;
@@ -454,7 +491,8 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
           }
         }
 
-        // 2. Si hay grupos de lotes modificados, actualizarlos
+        // 2. Guardar grupos de lotes modificados según el conteo actual
+        const precioc = parseFloat(productInfo.precioc) || 0;
         for (const grupo of filasModificadas) {
           const cantNuevaNum = grupo.cantInput !== '' && !isNaN(parseFloat(grupo.cantInput))
             ? parseFloat(grupo.cantInput)
@@ -467,45 +505,90 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
             return (Number(b.idproductolote) || 0) - (Number(a.idproductolote) || 0);
           });
 
-          // El lote con la fechaRecepcion más reciente recibe la cantidad a ajustar
-          const loteMasReciente = sortedSubLotes[0];
-          const res = await updateProductoInventariadoDrogueria(
-            productInfo.codigoBarras,
-            loteMasReciente.idproductolote,
-            cantNuevaNum,
-            idaperturainventario
-          );
+          if (conteoActual >= 2) {
+            // En Conteo 2 o 3: UPSERT por (CodigoBarra, idproductolote, idaperturainventario, conteo = conteoActual)
+            // Solo se registra el sublote más reciente (i === 0); los sublotes antiguos que ya están en 0
+            // desde conteos previos no se vuelven a insertar.
+            for (let i = 0; i < sortedSubLotes.length; i++) {
+              const subLote = sortedSubLotes[i];
+              if (i > 0) {
+                const currentCant = parseFloat(subLote.cantNueva ?? subLote.cant_nueva ?? 0) || 0;
+                if (currentCant === 0) continue;
+              }
+              const cantExist = parseFloat(subLote.cantidadExistencial ?? subLote.cantExistencial ?? 0) || 0;
+              const cantNuevaVal = (i === 0) ? cantNuevaNum : 0;
 
-          if (!res || !res.success) {
-            exitoTotal = false;
-            errores.push(`Lote ${loteMasReciente.numeroLote} (ID: ${loteMasReciente.idproductolote}): ${res?.message || 'Error al actualizar'}`);
-          }
+              const payload = {
+                codigobarra: productInfo.codigoBarras,
+                idProducto: productInfo.idproducto,
+                NombreProducto: productInfo.descripcion,
+                idlaboratorio: productInfo.idlaboratorio,
+                laboratorio: productInfo.laboratorio,
+                precioc: precioc,
+                multiplo: productInfo.multiplo,
+                idproductolote: subLote.idproductolote,
+                idalmacensucursal: subLote.idalmacensucursal,
+                numLote: subLote.numeroLote,
+                fecharecepcion: subLote.fechaRecepcion,
+                fechavalidez: subLote.fechaValidez,
+                fechafabricacion: subLote.fechaFabricacion,
+                cantExistencial: cantExist,
+                cant_Nueva: cantNuevaVal,
+                idsucursal: subLote.idsucursal || user?.sucursalId || 66,
+                nombresucursal: subLote.nombresucursal || 'Q. F. DROGUERIA'
+              };
 
-          // Los demás sublotes del grupo se aseguran en 0 si no estaban ya en 0
-          for (let i = 1; i < sortedSubLotes.length; i++) {
-            const sub = sortedSubLotes[i];
-            const currentCant = parseFloat(sub.cantNueva ?? sub.cant_nueva ?? 0) || 0;
-            if (currentCant !== 0) {
-              const resSub = await updateProductoInventariadoDrogueria(
-                productInfo.codigoBarras,
-                sub.idproductolote,
-                0,
-                idaperturainventario
-              );
-              if (!resSub || !resSub.success) {
+              const res = await insertProductoInventariadoDrogueria(payload, user, idAperturaFinal, conteoActual);
+              if (!res || !res.success) {
                 exitoTotal = false;
-                errores.push(`Lote ${sub.numeroLote} (ID: ${sub.idproductolote}): ${resSub?.message || 'Error al actualizar a 0'}`);
+                errores.push(`Lote ${subLote.numeroLote}: ${res?.message || 'Error al registrar reconteo'}`);
+              }
+            }
+          } else {
+            // En Conteo 1: actualizar fila existente de conteo = 1
+            const loteMasReciente = sortedSubLotes[0];
+            const res = await updateProductoInventariadoDrogueria(
+              productInfo.codigoBarras,
+              loteMasReciente.idproductolote,
+              cantNuevaNum,
+              idAperturaFinal,
+              conteoActual,
+              user
+            );
+
+            if (!res || !res.success) {
+              exitoTotal = false;
+              errores.push(`Lote ${loteMasReciente.numeroLote} (ID: ${loteMasReciente.idproductolote}): ${res?.message || 'Error al actualizar'}`);
+            }
+
+            // Los demás sublotes del grupo se aseguran en 0 si no estaban ya en 0
+            for (let i = 1; i < sortedSubLotes.length; i++) {
+              const sub = sortedSubLotes[i];
+              const currentCant = parseFloat(sub.cantNueva ?? sub.cant_nueva ?? 0) || 0;
+              if (currentCant !== 0) {
+                const resSub = await updateProductoInventariadoDrogueria(
+                  productInfo.codigoBarras,
+                  sub.idproductolote,
+                  0,
+                  idAperturaFinal,
+                  conteoActual,
+                  user
+                );
+                if (!resSub || !resSub.success) {
+                  exitoTotal = false;
+                  errores.push(`Lote ${sub.numeroLote} (ID: ${sub.idproductolote}): ${resSub?.message || 'Error al actualizar a 0'}`);
+                }
               }
             }
           }
         }
 
         if (exitoTotal) {
-          Alert.alert('✅ Éxito', 'Cambios actualizados correctamente.');
+          Alert.alert('✅ Éxito', `Cambios guardados correctamente en el conteo ${conteoActual}.`);
           navigation.navigate('InventoryDrogueria', {
             user: user,
             inventarioActivo: invActivoParaRegreso,
-            idaperturainventario: idaperturainventario,
+            idaperturainventario: idAperturaFinal,
             actualizarLista: true
           });
         } else {
@@ -513,7 +596,7 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
           navigation.navigate('InventoryDrogueria', {
             user: user,
             inventarioActivo: invActivoParaRegreso,
-            idaperturainventario: idaperturainventario,
+            idaperturainventario: idAperturaFinal,
             actualizarLista: true
           });
         }
@@ -546,12 +629,14 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
       <Text style={styles.title}>
-        {fromScanner || isNew ? '📷 Registro por Lotes' : '✏️ Editar Lotes del Producto'}
+        {fromScanner || isNew
+          ? `📷 Registro por Lotes (Conteo ${conteoActual})`
+          : `✏️ Editar Lotes del Producto (Conteo ${conteoActual})`}
       </Text>
 
       {/* Badge Código de Barras */}
       <View style={styles.badgeContainer}>
-        <Text style={styles.badgeText}>📷 Código: {productInfo.codigoBarras}</Text>
+        <Text style={styles.badgeText}>📷 Código: {productInfo.codigoBarras} · 🔁 Conteo {conteoActual}</Text>
       </View>
 
       {/* Tarjeta de Información General */}
@@ -602,7 +687,7 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
 
       {/* Sección Tabla de Lotes */}
       <View style={styles.tableCard}>
-        <Text style={styles.tableTitle}>📦 Lotes del Producto</Text>
+        <Text style={styles.tableTitle}>📦 Lotes del Producto (Conteo {conteoActual})</Text>
 
         {/* Combo / Selector de Filtro */}
         <View style={styles.filterContainer}>
@@ -655,7 +740,16 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
         {/* Cabecera de la Tabla */}
         <View style={styles.tableHeader}>
           <Text style={[styles.headerCell, styles.colLote]}>Lote</Text>
-          <Text style={[styles.headerCell, styles.colAjustar]}>Cantidad a Ajustar</Text>
+          {!(fromScanner || isNew) && (
+            <>
+              <Text style={[styles.headerCell, styles.colConteo, conteoActual === 1 && styles.headerCellActive]}>C1</Text>
+              <Text style={[styles.headerCell, styles.colConteo, conteoActual === 2 && styles.headerCellActive]}>C2</Text>
+              <Text style={[styles.headerCell, styles.colConteo, conteoActual === 3 && styles.headerCellActive]}>C3</Text>
+            </>
+          )}
+          <Text style={[styles.headerCell, styles.colAjustar]}>
+            {conteoActual >= 2 ? `Cant. C${conteoActual}` : 'Cantidad'}
+          </Text>
         </View>
 
         {/* Filas de la Tabla */}
@@ -688,13 +782,34 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
                 ) : null}
               </View>
 
+              {/* Columnas de referencia C1 / C2 / C3 en edición/reconteo */}
+              {!(fromScanner || isNew) && (
+                <>
+                  <View style={styles.colConteo}>
+                    <Text style={styles.conteoValueText}>
+                      {lote.conteo1 !== null && lote.conteo1 !== undefined ? lote.conteo1 : '-'}
+                    </Text>
+                  </View>
+                  <View style={styles.colConteo}>
+                    <Text style={styles.conteoValueText}>
+                      {lote.conteo2 !== null && lote.conteo2 !== undefined ? lote.conteo2 : '-'}
+                    </Text>
+                  </View>
+                  <View style={styles.colConteo}>
+                    <Text style={styles.conteoValueText}>
+                      {lote.conteo3 !== null && lote.conteo3 !== undefined ? lote.conteo3 : '-'}
+                    </Text>
+                  </View>
+                </>
+              )}
+
               {/* Columna Cantidad Ajustar */}
               <View style={styles.colAjustar}>
                 <TextInput
                   style={styles.ajustarInput}
                   value={lote.cantInput}
                   onChangeText={(text) => handleCantidadChange(text, lote.key || lote.groupKey || lote.idproductolote)}
-                  placeholder="0"
+                  placeholder={!(fromScanner || isNew) && conteoActual >= 2 ? '-' : '0'}
                   placeholderTextColor="#bbb"
                   keyboardType="numeric"
                 />
@@ -715,7 +830,9 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
           onPress={handleSave} 
           disabled={saving}
         >
-          <Text style={styles.buttonText}>{saving ? 'Guardando...' : '💾 Guardar'}</Text>
+          <Text style={styles.buttonText}>
+            {saving ? 'Guardando...' : `💾 Guardar (Conteo ${conteoActual})`}
+          </Text>
         </TouchableOpacity>
       </View>
 
@@ -847,13 +964,28 @@ const styles = StyleSheet.create({
     backgroundColor: '#f8fafc',
   },
   colLote: {
-    flex: 1.4,
-    paddingRight: 8,
+    flex: 1.5,
+    paddingRight: 4,
     justifyContent: 'center',
   },
+  colConteo: {
+    flex: 0.55,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 2,
+  },
+  headerCellActive: {
+    color: '#fde047',
+  },
+  conteoValueText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+    textAlign: 'center',
+  },
   colAjustar: {
-    flex: 1,
-    paddingLeft: 8,
+    flex: 1.05,
+    paddingLeft: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },

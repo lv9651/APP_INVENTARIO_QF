@@ -14,7 +14,8 @@ export default function ScannerScreenDrogueria({
   existingProducts = [],
   inventarioActivo: inventarioActivoParam,
   tipoInventario,
-  idubicacion
+  idubicacion,
+  conteoActual = 1
 }) {
   const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
@@ -106,21 +107,24 @@ export default function ScannerScreenDrogueria({
       onClose();
 
       const ubiFinal = idubicacion || inventarioActivoParam?.idubicacion || null;
+      const conteoFinal = Number(inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1);
       const invActivoCompleto = (inventarioActivoParam && typeof inventarioActivoParam === 'object')
         ? {
             ...inventarioActivoParam,
             tipo: inventarioActivoParam.tipo || tipoInventario || 'TOTAL',
-            idubicacion: ubiFinal
+            idubicacion: ubiFinal,
+            conteo_actual: conteoFinal
           }
         : {
             idaperturainventario: idaperturainventario,
             tipo: tipoInventario || 'TOTAL',
             estado: 'INICIADO',
-            idubicacion: ubiFinal
+            idubicacion: ubiFinal,
+            conteo_actual: conteoFinal
           };
 
       if (yaExiste) {
-        // Redirigir en modo EDICIÓN para evitar duplicados
+        // Redirigir en modo EDICIÓN / RECONTEO para evitar duplicados
         navigation.navigate('EditProductDrogueria', {
           barcode: barcode,
           isNew: false,
@@ -128,7 +132,8 @@ export default function ScannerScreenDrogueria({
           fromScanner: false,
           idaperturainventario: idaperturainventario,
           inventarioActivo: invActivoCompleto,
-          idubicacion: ubiFinal
+          idubicacion: ubiFinal,
+          conteoActual: conteoFinal
         });
       } else {
         // Redirigir en modo NUEVO ESCANEO (INSERT)
@@ -139,7 +144,8 @@ export default function ScannerScreenDrogueria({
           fromScanner: true,
           idaperturainventario: idaperturainventario,
           inventarioActivo: invActivoCompleto,
-          idubicacion: ubiFinal
+          idubicacion: ubiFinal,
+          conteoActual: conteoFinal
         });
       }
     } catch (error) {
@@ -163,7 +169,11 @@ export default function ScannerScreenDrogueria({
       />
       <View style={styles.overlay}>
         <View style={styles.scanArea} />
-        <Text style={styles.scanText}>Enfoca el código de barras</Text>
+        <Text style={styles.scanText}>
+          {Number(inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1) > 1
+            ? `Enfoca el código de barras · Conteo ${Number(inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1)}`
+            : 'Enfoca el código de barras'}
+        </Text>
         <TouchableOpacity style={styles.closeButton} onPress={onClose}>
           <Text style={styles.closeText}>Cerrar Escáner</Text>
         </TouchableOpacity>

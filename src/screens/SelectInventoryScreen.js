@@ -9,6 +9,7 @@ import {
   exportarExcelDrogueriaPorApertura,
   obtenerHistoricoTomaInventario,
   finalizarInventario,
+  finalizarInventarioDrogueria,
   getTomaInventario,
   listarAlmacenes
 } from '../services/api';
@@ -79,8 +80,16 @@ export default function SelectInventoryScreen({ navigation, route }) {
     }
   };
 
+  const obtenerNombreUbicacionDrogueria = (idubicacion) => {
+    const id = Number(idubicacion);
+    if (id === 100) return 'APROBADOS';
+    if (id === 102) return 'BAJAS';
+    if (id === 248) return 'DEVOLUCIONES';
+    return id ? `Ubicación ${id}` : 'N/A';
+  };
+
   // ==========================================
-  // REABRIR INVENTARIO (solo admin) - ORIGINAL
+  // REABRIR INVENTARIO (solo admin) - GENERAL Y DROGUERÍA
   // ==========================================
   const handleReabrirInventario = (inv) => {
     const idApertura = inv?.idaperturainventario || inv?.id;
@@ -91,9 +100,12 @@ export default function SelectInventoryScreen({ navigation, route }) {
 
     const conteoActual = Number(inv?.conteo_actual || 1);
     const nuevoConteo = conteoActual + 1;
+    const esDrog =
+      esSucursalDrogueria(inv?.idsucursal_inventario, inv?.nombre_sucursal_inventario) ||
+      (inv?.idubicacion != null && !inv?.idtipoalmacen);
 
     if (conteoActual >= 3) {
-      Alert.alert('⛔ Límite de conteos alcanzado', 'Ya se realizaron las 3 reaperturas permitidas.');
+      Alert.alert('⛔ Límite de conteos alcanzado', 'Ya se alcanzó el máximo de 3 conteos permitidos.');
       return;
     }
 
@@ -103,7 +115,9 @@ export default function SelectInventoryScreen({ navigation, route }) {
       `🏢 Sucursal: ${inv?.nombre_sucursal_inventario || 'N/A'}\n` +
       `📋 Tipo: ${inv?.tipo || 'PARCIAL'}\n` +
       `🔁 Conteo anterior: ${conteoActual}\n\n` +
-      `⚠️ Este es el último conteo disponible (máximo 4).`,
+      (nuevoConteo === 3
+        ? `⚠️ Este es el último conteo disponible (máximo 3).`
+        : `ℹ️ Máximo permitido: 3 conteos.`),
       [
         { text: 'Cancelar', style: 'cancel' },
         {
@@ -111,7 +125,9 @@ export default function SelectInventoryScreen({ navigation, route }) {
           onPress: async () => {
             setReabriendoId(idApertura);
             try {
-              const result = await finalizarInventario(String(user?.id), idApertura, conteoActual, false);
+              const result = esDrog
+                ? await finalizarInventarioDrogueria(String(user?.id), idApertura, conteoActual, false)
+                : await finalizarInventario(String(user?.id), idApertura, conteoActual, false);
               if (result?.success) {
                 Alert.alert('✅ Inventario reabierto', `Conteo ${result.conteo_actual || nuevoConteo}.`);
                 await cargarEstadoInventario();
@@ -697,9 +713,15 @@ export default function SelectInventoryScreen({ navigation, route }) {
                 </View>
                 <View style={styles.inventarioDetalles}>
                   <Text style={styles.inventarioTipo}>📋 {inv.tipo || 'PARCIAL'}</Text>
-                  <Text style={styles.inventarioTipo}>
-                    🏬 Almacén: {inv.idtipoalmacen ? almacenesMap[String(inv.idtipoalmacen)] || `Almacén ${inv.idtipoalmacen}` : '*'}
-                  </Text>
+                  {esDrog ? (
+                    <Text style={styles.inventarioTipo}>
+                      📍 Ubicación: {obtenerNombreUbicacionDrogueria(inv.idubicacion)}
+                    </Text>
+                  ) : (
+                    <Text style={styles.inventarioTipo}>
+                      🏬 Almacén: {inv.idtipoalmacen ? almacenesMap[String(inv.idtipoalmacen)] || `Almacén ${inv.idtipoalmacen}` : '*'}
+                    </Text>
+                  )}
                   {inv.fecha_inicio && <Text style={styles.inventarioFecha}>📅 Inicio: {new Date(inv.fecha_inicio).toLocaleString()}</Text>}
                   <Text style={styles.inventarioTipo}>🔁 Conteo {conteoActual}</Text>
                   {esSucursalActual && <Text style={styles.inventarioActualTag}>⭐ Sucursal actual</Text>}
@@ -723,10 +745,10 @@ export default function SelectInventoryScreen({ navigation, route }) {
                     </TouchableOpacity>
                   </View>
                 )}
-                {inv.estado === 'FINALIZADO' && isAdmin && Number(inv.conteo_actual || 1) < 3 && (
+                {inv.estado === 'FINALIZADO' && isAdmin && conteoActual < 3 && (
                   <View style={styles.cardActionsContainer}>
                     <TouchableOpacity style={[styles.exportCardBtn, { backgroundColor: '#f39c12' }]} onPress={() => handleReabrirInventario(inv)} disabled={isReabriendoThis}>
-                      {isReabriendoThis ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.exportCardBtnText}>🔁 Reabrir para Conteo {Number(inv.conteo_actual) + 1}</Text>}
+                      {isReabriendoThis ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.exportCardBtnText}>🔁 Reabrir para Conteo {conteoActual + 1}</Text>}
                     </TouchableOpacity>
                   </View>
                 )}
@@ -744,23 +766,32 @@ export default function SelectInventoryScreen({ navigation, route }) {
 
       {/* 🆕 RENDERIZADO DE TODAS LAS TARJETAS DE LA SUCURSAL */}
       {inventariosDeLaSucursal.length > 0 ? (
-        inventariosDeLaSucursal.map((inv, index) => (
-          <TouchableOpacity key={index} style={styles.card} onPress={() => entrarAlInventario(inv)}>
-            <Text style={styles.cardTitle}>📦 Inventario en tu sucursal</Text>
-            <Text style={styles.cardInfo}>🏬 Almacén: {almacenesMap[String(inv.idtipoalmacen)] || `Almacén ${inv.idtipoalmacen}`}</Text>
-            <Text style={styles.cardInfo}>📋 Tipo: {inv.tipo || 'PARCIAL'}</Text>
-            <Text style={styles.cardInfo}>🔁 Conteo: {Number(inv.conteo_actual || 1)}</Text>
-            <Text style={styles.cardInfo}>📅 Inicio: {new Date(inv.fecha_inicio).toLocaleString()}</Text>
-            <Text style={styles.cardInfo}>🏢 Sucursal: {inv.nombre_sucursal_inventario || 'N/A'}</Text>
-            <Text style={styles.cardStatus}>🟢 Estado: {inv.estado}</Text>
+        inventariosDeLaSucursal.map((inv, index) => {
+          const esDrogCard =
+            esSucursalDrogueria(inv?.idsucursal_inventario, inv?.nombre_sucursal_inventario) ||
+            (inv?.idubicacion != null && !inv?.idtipoalmacen);
+          return (
+            <TouchableOpacity key={index} style={styles.card} onPress={() => entrarAlInventario(inv)}>
+              <Text style={styles.cardTitle}>📦 Inventario en tu sucursal</Text>
+              {esDrogCard ? (
+                <Text style={styles.cardInfo}>📍 Ubicación: {obtenerNombreUbicacionDrogueria(inv.idubicacion)}</Text>
+              ) : (
+                <Text style={styles.cardInfo}>🏬 Almacén: {almacenesMap[String(inv.idtipoalmacen)] || `Almacén ${inv.idtipoalmacen}`}</Text>
+              )}
+              <Text style={styles.cardInfo}>📋 Tipo: {inv.tipo || 'PARCIAL'}</Text>
+              <Text style={styles.cardInfo}>🔁 Conteo: {Number(inv.conteo_actual || 1)}</Text>
+              <Text style={styles.cardInfo}>📅 Inicio: {new Date(inv.fecha_inicio).toLocaleString()}</Text>
+              <Text style={styles.cardInfo}>🏢 Sucursal: {inv.nombre_sucursal_inventario || 'N/A'}</Text>
+              <Text style={styles.cardStatus}>🟢 Estado: {inv.estado}</Text>
 
-            <TouchableOpacity style={styles.connectButton} onPress={() => entrarAlInventario(inv)}>
-              <Text style={styles.connectButtonText}>
-                {isAdmin ? '🔗 Conectarse (Admin)' : '🔗 Conectarse al Inventario'}
-              </Text>
+              <TouchableOpacity style={styles.connectButton} onPress={() => entrarAlInventario(inv)}>
+                <Text style={styles.connectButtonText}>
+                  {isAdmin ? '🔗 Conectarse (Admin)' : '🔗 Conectarse al Inventario'}
+                </Text>
+              </TouchableOpacity>
             </TouchableOpacity>
-          </TouchableOpacity>
-        ))
+          );
+        })
       ) : (
         <View style={styles.emptyContainer}>
           <Text style={styles.emptyIcon}>📭</Text>

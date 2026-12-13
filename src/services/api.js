@@ -2,7 +2,7 @@ import { createWebModule } from "expo-modules-core";
 import * as FileSystem from 'expo-file-system';
 import { consolidarLotesDrogueria } from '../utils/drogueriaLotes';
 
-const API_BASE_URL = 'http://192.168.100.113:5236'; // PRUEBAS
+const API_BASE_URL = 'http://apiws.qf.com.pe'; // PRUEBAS
 //const API_BASE_URL = 'http://apiqfventas.qf.com.pe'; // PRODUCCION
 export const login = async (username, password) => {
   try {
@@ -563,7 +563,12 @@ export const obtenerLotesProductoByCodigoBarra = async (codigoBarras, idubicacio
   }
 };
 
-export const insertProductoInventariadoDrogueria = async (productData, user, idaperturainventario = null) => {
+export const insertProductoInventariadoDrogueria = async (
+  productData,
+  user,
+  idaperturainventario = null,
+  conteoActual = 1
+) => {
   try {
     const idAperturaParsed = idaperturainventario !== null && idaperturainventario !== undefined && !isNaN(Number(idaperturainventario))
       ? Number(idaperturainventario)
@@ -592,7 +597,8 @@ export const insertProductoInventariadoDrogueria = async (productData, user, ida
       nombresucursal: productData.nombresucursal,
       idsucursal_logueado: user?.sucursalId || 0,
       nombresucursal_logueado: user?.sucursalNombre || '',
-      idaperturainventario: idAperturaParsed  
+      idaperturainventario: idAperturaParsed,
+      conteo_actual: Number(conteoActual) || 1
     };
     
     console.log('📤 [DROGUERIA] Enviando datos:', JSON.stringify(bodyData, null, 2));
@@ -670,7 +676,14 @@ export const obtenerProductoInventariadoDrogueria = async (codigoBarra, idapertu
   }
 };
 
-export const updateProductoInventariadoDrogueria = async (codigoBarra, idproductolote, cantNueva, idaperturainventario = null) => {
+export const updateProductoInventariadoDrogueria = async (
+  codigoBarra,
+  idproductolote,
+  cantNueva,
+  idaperturainventario = null,
+  conteoActual = 1,
+  user = null
+) => {
   try {
     const idAperturaParsed = idaperturainventario !== null && idaperturainventario !== undefined && !isNaN(Number(idaperturainventario))
       ? Number(idaperturainventario)
@@ -680,7 +693,11 @@ export const updateProductoInventariadoDrogueria = async (codigoBarra, idproduct
       CodigoBarra: codigoBarra,
       idproductolote: idproductolote,
       CantNueva: cantNueva,
-      idaperturainventario: idAperturaParsed
+      idaperturainventario: idAperturaParsed,
+      conteo_actual: Number(conteoActual) || 1,
+      IdEmpleado: user?.id ?? null,
+      UsuarioRegistro: user?.username ?? null,
+      EmpleadoRegistro: user?.name || user?.empleado || null
     };
     
     console.log('[DROGUERIA] Actualizando inventario:', bodyData);
@@ -699,7 +716,7 @@ export const updateProductoInventariadoDrogueria = async (codigoBarra, idproduct
     
     return {
       success: response.ok,
-      message: result.mensaje || (response.ok ? 'Actualizado correctamente' : 'Error al actualizar')
+      message: result.message || result.mensaje || (response.ok ? 'Actualizado correctamente' : 'Error al actualizar')
     };
   } catch (error) {
     console.error('[DROGUERIA] Error:', error);
@@ -729,7 +746,11 @@ export const obtenerTodosProductoInventariadoDrogueria = async (idEmpleado = nul
   }
 };
 
-export const eliminarProductoInventariadoDrogueria = async (codigoBarra, idaperturainventario = null) => {
+export const eliminarProductoInventariadoDrogueria = async (
+  codigoBarra,
+  idaperturainventario = null,
+  conteoActual = null
+) => {
   try {
     const idAperturaParsed = idaperturainventario !== null && idaperturainventario !== undefined && !isNaN(Number(idaperturainventario))
       ? Number(idaperturainventario)
@@ -737,7 +758,8 @@ export const eliminarProductoInventariadoDrogueria = async (codigoBarra, idapert
 
     const bodyData = { 
       CodigoBarra: codigoBarra,
-      idaperturainventario: idAperturaParsed
+      idaperturainventario: idAperturaParsed,
+      conteo_actual: conteoActual !== null && conteoActual !== undefined ? Number(conteoActual) : null
     };
 
     console.log('[DROGUERIA] Eliminando inventario producto:', bodyData);
@@ -857,9 +879,20 @@ export const obtenerLotesProductoGeneral = async (codigoBarras, idubicacion, ids
   }
 };
 
-export const finalizarInventarioDrogueria = async (idEmpleado, idaperturainventario) => {
+export const finalizarInventarioDrogueria = async (
+  idEmpleado,
+  idaperturainventario,
+  conteoActual = 1,
+  finalizar = true
+) => {
   try {
-    console.log('📡 [DROGUERIA] Enviando finalizar:', { idEmpleado, idaperturainventario });
+    const body = {
+      usuario: String(idEmpleado),
+      idaperturainventario: idaperturainventario,
+      conteo_actual: Number(conteoActual) || 1,
+      finalizar: finalizar === true
+    };
+    console.log('📡 [DROGUERIA] Enviando finalizar/reabrir:', body);
     
     const response = await fetch(`${API_BASE_URL}/api/Inventario/finalizarInventarioDrogueria`, {
       method: 'POST',
@@ -867,25 +900,24 @@ export const finalizarInventarioDrogueria = async (idEmpleado, idaperturainventa
         'Content-Type': 'application/json',
         'Accept': 'application/json'
       },
-      body: JSON.stringify({
-        usuario: idEmpleado,
-        idaperturainventario: idaperturainventario
-      })
+      body: JSON.stringify(body)
     });
     
     const result = await response.json();
-    console.log('✅ Resultado finalizar:', result);
+    console.log('✅ [DROGUERIA] Resultado finalizar/reabrir:', result);
     
     return {
       success: result.success === true || result.success === 1,
-      mensaje: result.message || 'Inventario finalizado'
+      mensaje: result.message || result.mensaje || 'Operación completada',
+      finalizado: result.finalizado === true,
+      conteo_actual: result.conteo_actual ?? null
     };
     
   } catch (error) {
-    console.error('Error finalizando inventario:', error);
+    console.error('Error finalizando/reabriendo inventario Droguería:', error);
     return { 
       success: false, 
-      message: error.message || 'Error al conectar con el servidor' 
+      mensaje: error.message || 'Error al conectar con el servidor' 
     };
   }
 };
@@ -971,10 +1003,12 @@ export const agruparItemsParaExcelDrogueria = (rawList) => {
   for (const grupo of lotesConsolidados) {
     const totalStockSistema = grupo.stockSistema;
     const totalStockFisico = grupo.stockFisico;
+    const tuvoAlgunConteoPositivo =
+      (grupo.conteo1 ?? 0) > 0 || (grupo.conteo2 ?? 0) > 0 || (grupo.conteo3 ?? 0) > 0;
 
-    // Filtrar: si stockSistema es 0 y stockFisico también es 0, NO se incluye en el reporte
+    // Filtrar: si stockSistema es 0, stockFisico es 0 y no hubo ningún conteo positivo previo, NO se incluye
     const ambosCero = Math.abs(totalStockSistema) < 0.0001 && Math.abs(totalStockFisico) < 0.0001;
-    if (ambosCero) {
+    if (ambosCero && !tuvoAlgunConteoPositivo) {
       continue;
     }
 
@@ -988,6 +1022,9 @@ export const agruparItemsParaExcelDrogueria = (rawList) => {
       laboratorio: grupo.laboratorio,
       numLote: grupo.numLote,
       fechaVencimiento: grupo.fechaVencimiento,
+      conteo1: grupo.conteo1,
+      conteo2: grupo.conteo2,
+      conteo3: grupo.conteo3,
       stockSistema: totalStockSistema,
       stockFisico: totalStockFisico,
       diferencia: diferencia,
@@ -1029,26 +1066,40 @@ export const exportarExcelDrogueriaPorApertura = async (inventario) => {
     }
 
     let idUbicacionVal = inventario?.idubicacion ?? inventario?.idUbicacion ?? null;
-    if (idUbicacionVal === null || idUbicacionVal === undefined) {
+    let conteoActualVal = inventario?.conteo_actual ?? inventario?.conteoActual ?? null;
+    if (idUbicacionVal === null || idUbicacionVal === undefined || conteoActualVal === null || conteoActualVal === undefined) {
       try {
         const estadoRes = await getInventarioEstado();
         const lista = Array.isArray(estadoRes?.data) ? estadoRes.data : (estadoRes?.estado ? [estadoRes] : []);
         const encontrado = lista.find(item => 
           String(item.idaperturainventario || item.id) === String(idApertura)
         );
-        if (encontrado && (encontrado.idubicacion ?? encontrado.idUbicacion) !== undefined) {
-          idUbicacionVal = encontrado.idubicacion ?? encontrado.idUbicacion;
+        if (encontrado) {
+          if ((idUbicacionVal === null || idUbicacionVal === undefined) && (encontrado.idubicacion ?? encontrado.idUbicacion) !== undefined) {
+            idUbicacionVal = encontrado.idubicacion ?? encontrado.idUbicacion;
+          }
+          if ((conteoActualVal === null || conteoActualVal === undefined) && (encontrado.conteo_actual ?? encontrado.conteoActual) !== undefined) {
+            conteoActualVal = encontrado.conteo_actual ?? encontrado.conteoActual;
+          }
         }
       } catch (e) {
-        console.log('No se pudo consultar estado para idubicacion en Excel:', e);
+        console.log('No se pudo consultar estado para idubicacion/conteo en Excel:', e);
       }
     }
+
+    const conteoInferido = itemsParaReporte.some((i) => i.conteo3 !== null && i.conteo3 !== undefined)
+      ? 3
+      : itemsParaReporte.some((i) => i.conteo2 !== null && i.conteo2 !== undefined)
+        ? 2
+        : 1;
+    const conteoFinal = Number(conteoActualVal) || conteoInferido;
 
     const payload = {
       fechaInicioInventario: inventario?.fecha_inicio || null,
       fechaFinInventario: inventario?.fecha_fin || null,
       tipoInventario: inventario?.tipo || 'PARCIAL',
       idubicacion: idUbicacionVal !== null && idUbicacionVal !== undefined ? Number(idUbicacionVal) : null,
+      conteoActual: conteoFinal,
       rows: itemsParaReporte.map((item, index) => ({
         n: index + 1,
         idproducto: item.idproducto,
@@ -1057,6 +1108,9 @@ export const exportarExcelDrogueriaPorApertura = async (inventario) => {
         laboratorio: item.laboratorio,
         numLote: item.numLote,
         fechaVencimiento: item.fechaVencimiento,
+        conteo1: item.conteo1,
+        conteo2: item.conteo2,
+        conteo3: item.conteo3,
         stockSistema: item.stockSistema,
         stockFisico: item.stockFisico,
         diferencia: item.diferencia,

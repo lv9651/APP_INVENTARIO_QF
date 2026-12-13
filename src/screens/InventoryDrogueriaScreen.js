@@ -34,6 +34,9 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
   const [fechaInicioInventario, setFechaInicioInventario] = useState(null);
   const [fechaFinInventario, setFechaFinInventario] = useState(null);
   const [loadingAccion, setLoadingAccion] = useState(false);
+  const [conteoActual, setConteoActual] = useState(
+    Number(route.params?.inventarioActivo?.conteo_actual || 1)
+  );
   const [productosFaltantes, setProductosFaltantes] = useState([]);
   const [modalFaltantesVisible, setModalFaltantesVisible] = useState(false);
   const [adminPanelExpanded, setAdminPanelExpanded] = useState(true);
@@ -69,6 +72,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
       setInventarioEstado('PENDIENTE');
       setTipoInventario('PARCIAL');
       setIdUbicacion(100);
+      setConteoActual(1);
       setFechaInicioInventario(null);
       setFechaFinInventario(null);
       setRawItems([]);
@@ -100,6 +104,9 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
       }
       if (inv.idubicacion) {
         setIdUbicacion(Number(inv.idubicacion));
+      }
+      if (inv.conteo_actual) {
+        setConteoActual(Number(inv.conteo_actual));
       }
       if (inv.fecha_inicio) {
         setFechaInicioInventario(inv.fecha_inicio);
@@ -148,9 +155,10 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
             item => String(item.idaperturainventario || item.id) === String(idaperturainventario)
           );
           if (invActual) {
-            console.log('🔄 [DROGUERIA] Sincronizado con BD - Tipo:', invActual.tipo, 'Estado:', invActual.estado);
+            console.log('🔄 [DROGUERIA] Sincronizado con BD - Tipo:', invActual.tipo, 'Estado:', invActual.estado, 'Conteo:', invActual.conteo_actual);
             if (invActual.tipo) setTipoInventario(invActual.tipo);
             if (invActual.estado) setInventarioEstado(invActual.estado);
+            if (invActual.conteo_actual) setConteoActual(Number(invActual.conteo_actual));
             setInventarioActivoState(prev => ({
               ...(prev || {}),
               ...invActual
@@ -173,7 +181,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
       }
 
       setRawItems(productos || []);
-      setGroupedItems(agruparProductosVistaDrogueria(productos || []));
+      setGroupedItems(agruparProductosVistaDrogueria(productos || [], { soloConDiferencia: true }));
     } catch (error) {
       console.error('❌ Error cargando productos en Droguería:', error);
     } finally {
@@ -279,6 +287,8 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
               );
               if (result.success || result.Success === 1) {
                 setInventarioEstado('INICIADO');
+                const conteoInicial = Number(result.conteo_actual || 1);
+                setConteoActual(conteoInicial);
                 const nuevoId = result.idaperturainventario || result.id || result.Id || result.data?.id || result.data?.idaperturainventario || null;
                 if (nuevoId) {
                   setIdAperturaState(nuevoId);
@@ -287,7 +297,8 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
                     estado: 'INICIADO',
                     tipo: tipoInventario,
                     idubicacion: idUbicacion,
-                    idsucursal_inventario: user?.sucursalId || 66
+                    idsucursal_inventario: user?.sucursalId || 66,
+                    conteo_actual: conteoInicial
                   });
                 }
                 setFechaInicioInventario(new Date().toLocaleString());
@@ -308,15 +319,24 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
     );
   };
 
-  const ejecutarFinalizacion = async (idaperturainventario) => {
+  const ejecutarFinalizacion = async (idaperturainventario, conteoOverride = null) => {
     if (!idaperturainventario) {
       Alert.alert('Error', 'No se pudo identificar el inventario activo');
       return;
     }
 
+    const conteoParaFinalizar = Number(
+      conteoOverride ?? inventarioActivoState?.conteo_actual ?? conteoActual ?? 1
+    );
+
     setLoadingAccion(true);
     try {
-      const result = await finalizarInventarioDrogueria(String(user?.id), idaperturainventario);
+      const result = await finalizarInventarioDrogueria(
+        String(user?.id),
+        idaperturainventario,
+        conteoParaFinalizar,
+        true
+      );
       if (result && result.success) {
         setInventarioEstado('FINALIZADO');
         setFechaFinInventario(new Date().toLocaleString());
@@ -333,7 +353,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
     }
   };
 
-  const confirmarFinalizacionForzada = (cantidadFaltantes, idApertura) => {
+  const confirmarFinalizacionForzada = (cantidadFaltantes, idApertura, conteoOverride = null) => {
     Alert.alert(
       '🚨 ALERTA MÁXIMA - RIESGO DE STOCK',
       `⚠️ SI FINALIZA EL INVENTARIO AHORA, EL STOCK DE TODOS LOS LOTES DE LOS PRODUCTOS FALTANTES SE REDUCIRÁ A 0.\n\n` +
@@ -345,13 +365,13 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
         { 
           text: 'Sí, finalizar y reducir a 0', 
           style: 'destructive', 
-          onPress: () => ejecutarFinalizacion(idApertura) 
+          onPress: () => ejecutarFinalizacion(idApertura, conteoOverride) 
         }
       ]
     );
   };
 
-  const mostrarAvisoProductosFaltantes = (faltantes, idApertura) => {
+  const mostrarAvisoProductosFaltantes = (faltantes, idApertura, conteoOverride = null) => {
     const total = faltantes.length;
     const maxItemsEnAlerta = 8;
     const itemsPreview = faltantes.slice(0, maxItemsEnAlerta);
@@ -382,7 +402,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
     botones.push({
       text: 'Finalizar de todas maneras',
       style: 'destructive',
-      onPress: () => confirmarFinalizacionForzada(total, idAperturaFinal)
+      onPress: () => confirmarFinalizacionForzada(total, idAperturaFinal, conteoOverride)
     });
 
     Alert.alert(
@@ -402,18 +422,30 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
       return;
     }
 
-    // Sincronizar el tipo real del inventario desde la BD antes de validar o finalizar
+    // Sincronizar el tipo y conteo real del inventario desde la BD antes de validar o finalizar
     let tipoActual = tipoInventario;
+    let conteoSync = Number(inventarioActivoState?.conteo_actual ?? conteoActual ?? 1);
     try {
       const estadoRes = await getInventarioEstado();
       if (estadoRes && estadoRes.success && Array.isArray(estadoRes.data)) {
         const invActual = estadoRes.data.find(
           item => String(item.idaperturainventario || item.id) === String(idaperturainventario)
         );
-        if (invActual && invActual.tipo) {
-          tipoActual = invActual.tipo;
-          setTipoInventario(tipoActual);
+        if (invActual) {
+          if (invActual.tipo) {
+            tipoActual = invActual.tipo;
+            setTipoInventario(tipoActual);
+          }
           if (invActual.estado) setInventarioEstado(invActual.estado);
+          if (invActual.conteo_actual) {
+            conteoSync = Number(invActual.conteo_actual);
+            setConteoActual(conteoSync);
+            setInventarioActivoState(prev => ({
+              ...(prev || {}),
+              ...invActual,
+              conteo_actual: conteoSync
+            }));
+          }
         }
       }
     } catch (eTipo) {
@@ -469,7 +501,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
           if (faltantes.length > 0) {
             setLoadingAccion(false);
             setProductosFaltantes(faltantes);
-            mostrarAvisoProductosFaltantes(faltantes, idaperturainventario);
+            mostrarAvisoProductosFaltantes(faltantes, idaperturainventario, conteoSync);
             return;
           }
         }
@@ -486,25 +518,39 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
     Alert.alert(
       'Finalizar Inventario',
       `¿Está seguro de FINALIZAR el inventario de Droguería?\n\n` +
-      `📋 Tipo: ${tipoInventario === 'TOTAL' ? 'GENERAL' : 'CICLICO'}\n` +
-      `📦 Productos registrados: ${groupedItems.length}\n` +
-      `📊 Unidades totales: ${totalUnits}\n\n` +
-      `⚠️ Después de finalizar, NO se podrán agregar más productos.`,
+      `📋 Tipo: ${tipoActual === 'TOTAL' ? 'GENERAL' : 'CICLICO'}\n` +
+      `🔁 Conteo actual: ${conteoSync}\n` +
+      `📦 Productos con diferencia: ${groupedItems.length}\n` +
+      `📊 Unidades mostradas: ${totalUnits}\n\n` +
+      `⚠️ Después de finalizar, NO se podrán agregar más productos (el administrador podrá reabrirlo hasta el conteo 3).`,
       [
         { text: 'Cancelar', style: 'cancel' },
         { 
           text: 'Finalizar', 
           style: 'destructive',
-          onPress: () => ejecutarFinalizacion(idaperturainventario)
+          onPress: () => ejecutarFinalizacion(idaperturainventario, conteoSync)
         }
       ]
     );
   };
 
   const deleteItem = async (item) => {
+    if (conteoActual >= 2 && !item.tieneRegistroEnConteo?.[conteoActual]) {
+      Alert.alert(
+        'Aviso',
+        `Este producto aún no tiene registros en el Conteo ${conteoActual} (solo en conteos previos).\n\nPara corregir el stock en este conteo, utilice el botón "✏️ Editar".`
+      );
+      return;
+    }
+
+    const mensajeConfirmacion =
+      conteoActual >= 2
+        ? `¿Desea eliminar los registros del Conteo ${conteoActual} de ${item.name} (${item.codigobarra})?\n\nLos registros de conteos anteriores se mantendrán intactos.`
+        : `¿Desea eliminar todos los lotes registrados de ${item.name} (${item.codigobarra})?`;
+
     Alert.alert(
-      'Eliminar producto',
-      `¿Desea eliminar todos los lotes registrados de ${item.name} (${item.codigobarra})?`,
+      conteoActual >= 2 ? `Eliminar registro (Conteo ${conteoActual})` : 'Eliminar producto',
+      mensajeConfirmacion,
       [
         { text: 'Cancelar', style: 'cancel' },
         { 
@@ -513,14 +559,12 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
           onPress: async () => {
             try {
               const idaperturainventario = idAperturaState || inventarioActivoState?.idaperturainventario || inventarioActivoState?.id || null;
-              console.log('🗑️ Droguería - Eliminando Inventario de Producto con Código de Barras:', item.codigobarra, 'Apertura:', idaperturainventario);
-              const result = await eliminarProductoInventariadoDrogueria(item.codigobarra, idaperturainventario);
+              console.log('🗑️ Droguería - Eliminando Inventario de Producto:', item.codigobarra, 'Apertura:', idaperturainventario, 'Conteo:', conteoActual);
+              const result = await eliminarProductoInventariadoDrogueria(item.codigobarra, idaperturainventario, conteoActual);
               
               if (result.success) {
-                setGroupedItems(prev => prev.filter(i => i.codigobarra !== item.codigobarra));
-                setRawItems(prev => prev.filter(i => (i.codigoBarra || i.CodigoBarra || i.codigobarra) !== item.codigobarra));
                 await loadProducts();
-                Alert.alert('✅ Éxito', result.message || 'Producto eliminado correctamente');
+                Alert.alert('✅ Éxito', result.message || 'Registro eliminado correctamente');
               } else {
                 Alert.alert('❌ Error', result.message || 'No se pudo eliminar el producto');
               }
@@ -559,14 +603,14 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
 
       // Sincronizar el estado en memoria con los datos más recientes
       setRawItems(productosFrescos || []);
-      setGroupedItems(agruparProductosVistaDrogueria(productosFrescos || []));
+      setGroupedItems(agruparProductosVistaDrogueria(productosFrescos || [], { soloConDiferencia: true }));
 
       if (!productosFrescos || productosFrescos.length === 0) {
         Alert.alert('Error', 'No hay productos para exportar en este modo de vista.');
         return;
       }
 
-      // 2. Agrupar y filtrar lotes idénticos para el reporte Excel
+      // 2. Agrupar y filtrar lotes idénticos para el reporte Excel (incluye diferencia = 0 para índice de confiabilidad)
       const itemsParaReporte = agruparItemsParaExcelDrogueria(productosFrescos);
 
       if (itemsParaReporte.length === 0) {
@@ -581,11 +625,14 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
         ? Number(idUbicacion) 
         : (inventarioActivoState?.idubicacion ? Number(inventarioActivoState.idubicacion) : null);
 
+      const conteoFinal = Number(inventarioActivoState?.conteo_actual ?? conteoActual ?? 1);
+
       const payload = {
         fechaInicioInventario: fechaInicioInventario,
         fechaFinInventario: fechaFinInventario,
         tipoInventario: tipoInventario || 'PARCIAL',
         idubicacion: ubiFinal,
+        conteoActual: conteoFinal,
         rows: itemsParaReporte.map((item, index) => ({
           n: index + 1,
           idproducto: item.idproducto,
@@ -594,6 +641,9 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
           laboratorio: item.laboratorio,
           numLote: item.numLote,
           fechaVencimiento: item.fechaVencimiento,
+          conteo1: item.conteo1,
+          conteo2: item.conteo2,
+          conteo3: item.conteo3,
           stockSistema: item.stockSistema,
           stockFisico: item.stockFisico,
           diferencia: item.diferencia,
@@ -636,11 +686,14 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
 
   if (showScanner) {
     const idaperturainventario = idAperturaState || inventarioActivoState?.idaperturainventario || inventarioActivoState?.id || route.params?.inventarioActivo?.idaperturainventario || route.params?.idaperturainventario || null;
-    const invActivoObj = inventarioActivoState || {
+    const conteoParaScanner = Number(inventarioActivoState?.conteo_actual ?? conteoActual ?? 1);
+    const invActivoObj = {
+      ...(inventarioActivoState || {}),
       idaperturainventario: idaperturainventario,
-      tipo: tipoInventario,
-      idubicacion: idUbicacion,
-      estado: inventarioEstado
+      tipo: inventarioActivoState?.tipo || tipoInventario,
+      idubicacion: inventarioActivoState?.idubicacion || idUbicacion,
+      estado: inventarioActivoState?.estado || inventarioEstado,
+      conteo_actual: conteoParaScanner
     };
     return (
       <ScannerScreenDrogueria 
@@ -651,6 +704,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
         inventarioActivo={invActivoObj}
         tipoInventario={tipoInventario}
         idubicacion={idUbicacion}
+        conteoActual={conteoParaScanner}
         existingProducts={rawItems}
       />
     );
@@ -669,6 +723,9 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
           <Text style={styles.userRole}>
             📛 {user?.role || 'Sin rol'}  •  🏢 {user?.sucursalNombre || 'Q. F. DROGUERIA'}
           </Text>
+          {conteoActual > 1 && (
+            <Text style={styles.conteoBadge}>🔁 Conteo {conteoActual}</Text>
+          )}
         </View>
         <View style={styles.headerActions}>
           <TouchableOpacity 
@@ -734,6 +791,10 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
                       <Text style={styles.compactDetailText}>
                         {idUbicacion === 100 ? 'APROBADOS' : (idUbicacion === 102 ? 'BAJAS' : 'DEVOLUCIONES')}
                       </Text>
+                      <Text style={styles.compactDivider}>•</Text>
+                      <Text style={styles.compactDetailText}>
+                        {`Conteo ${conteoActual}`}
+                      </Text>
                     </View>
                   )}
                 </TouchableOpacity>
@@ -749,6 +810,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
                       ]}>
                         {inventarioEstado === 'INICIADO' ? '🟢 INICIADO' : 
                          inventarioEstado === 'FINALIZADO' ? '🔴 FINALIZADO' : '🟡 PENDIENTE'}
+                        {inventarioEstado === 'INICIADO' && ` · Conteo ${conteoActual}`}
                       </Text>
                     </View>
                     
@@ -944,6 +1006,10 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
                 <Text style={styles.statNumber}>{totalUnits}</Text>
                 <Text style={styles.statLabel}>Unidades</Text>
               </View>
+              <View style={styles.statBox}>
+                <Text style={styles.statNumber}>{conteoActual}</Text>
+                <Text style={styles.statLabel}>Conteo</Text>
+              </View>
             </View>
           </>
         }
@@ -971,7 +1037,8 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
                       style={styles.loteRow}
                     >
                       <Text style={styles.loteRowText} numberOfLines={1}>
-                        🔢 {lote.numLote}
+                        🔢 {lote.numLote}{' '}
+                        <Text style={{ color: '#7f8c8d', fontSize: 10 }}>C{lote.ultimoConteo || 1}</Text>
                       </Text>
                       <Text style={styles.loteRowCant}>
                         ✨ {lote.cantidad}
@@ -1006,13 +1073,18 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
                     style={styles.editProductButton}
                     onPress={() => {
                       const idaperturainventario = idAperturaState || inventarioActivoState?.idaperturainventario || inventarioActivoState?.id || null;
+                      const conteoParaEditar = Number(inventarioActivoState?.conteo_actual ?? conteoActual ?? 1);
                       navigation.navigate('EditProductDrogueria', { 
                         barcode: item.codigobarra,
                         isNew: false,
                         user: user,
                         idaperturainventario: idaperturainventario,
-                        inventarioActivo: inventarioActivoState || { idaperturainventario, idubicacion: idUbicacion },
-                        idubicacion: idUbicacion
+                        inventarioActivo: {
+                          ...(inventarioActivoState || { idaperturainventario, idubicacion: idUbicacion }),
+                          conteo_actual: conteoParaEditar
+                        },
+                        idubicacion: idUbicacion,
+                        conteoActual: conteoParaEditar
                       });
                     }}
                   >
@@ -1032,8 +1104,19 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
         }}
         ListEmptyComponent={
           <View style={styles.emptyContainer}>
-            <Text style={styles.emptyTitle}>📭 Sin productos</Text>
-            <Text style={styles.emptyText}>Presione "Escanear" para agregar productos de Droguería</Text>
+            {rawItems.length > 0 ? (
+              <>
+                <Text style={styles.emptyTitle}>✅ Sin diferencias pendientes</Text>
+                <Text style={styles.emptyText}>
+                  Todos los productos escaneados cuadran con el stock del sistema. Puede seguir escaneando para revisar o registrar más productos.
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={styles.emptyTitle}>📭 Sin productos</Text>
+                <Text style={styles.emptyText}>Presione "Escanear" para agregar productos de Droguería</Text>
+              </>
+            )}
           </View>
         }
       />
@@ -1148,6 +1231,7 @@ const styles = StyleSheet.create({
   },
   userName: { fontSize: 13, fontWeight: 'bold', color: '#2c3e50' },
   userRole: { fontSize: 11, color: '#64748b', marginTop: 1 },
+  conteoBadge: { fontSize: 11, color: '#d97706', fontWeight: 'bold', marginTop: 2 },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
