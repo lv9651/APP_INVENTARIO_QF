@@ -1,5 +1,5 @@
 // Variables globales de configuración de la aplicación
-export const APP_VERSION = '0.0.1';
+export const APP_VERSION = '0.0.2';
 
 if (typeof global !== 'undefined') {
   global.APP_VERSION = APP_VERSION;
