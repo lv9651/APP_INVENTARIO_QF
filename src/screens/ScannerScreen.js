@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { 
-  getProductByBarcode, 
+import {
+  getProductByBarcode,
   validarPuedeEscanear,
-  obtenerInfoProductoGeneral 
+  obtenerInfoProductoGeneral,
+  obtenerLotesGeneral,
 } from '../services/api';
 
 const SUCURSAL_QF_ALMACEN = 22;
@@ -12,12 +13,12 @@ const SUCURSAL_ALMACEN_ORVIT = 67;
 const SUCURSAL_QF_CENTRAL = 18;
 const ALMACEN_PRODUCTO_TERMINADO = 131;
 
-export default function ScannerScreen({ 
-  onScan, 
-  onClose, 
-  navigation, 
-  user, 
-  idaperturainventario, 
+export default function ScannerScreen({
+  onScan,
+  onClose,
+  navigation,
+  user,
+  idaperturainventario,
   inventarioActivo: inventarioActivoParam,
   conteoActual = 1,
 }) {
@@ -25,6 +26,12 @@ export default function ScannerScreen({
   const [scanned, setScanned] = useState(false);
   const [loading, setLoading] = useState(false);
   const [inventarioActivo, setInventarioActivo] = useState(true);
+
+  // 👇 almacenes permitidos según el inventario activo
+  const almacenesDelInventario = String(inventarioActivoParam?.idtipoalmacen || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   const calcularSucursalDestino = (user, productOrigenId, productOrigenNombre) => {
     const userBranchId = user?.sucursalId;
@@ -43,15 +50,14 @@ export default function ScannerScreen({
 
   useEffect(() => {
     const verificarEstado = async () => {
-      // 🆕 1. VALIDAR QUE EL USUARIO ESTÉ EN LA SUCURSAL DEL INVENTARIO
       const sucursalUser = String(user?.sucursalId || user?.idsucursal || '').trim();
       const sucursalInv = String(inventarioActivoParam?.idsucursal_inventario || '').trim();
-      
+
       if (sucursalInv && sucursalUser && sucursalUser !== sucursalInv) {
         setInventarioActivo(false);
-        
+
         const esAdmin = user?.role === 'ADMINISTRADOR' || user?.role?.toUpperCase().includes('ADMIN');
-        
+
         Alert.alert(
           '⛔ Sucursal Incorrecta',
           `Estás intentando escanear en un inventario de otra sucursal.\n\n` +
@@ -63,7 +69,6 @@ export default function ScannerScreen({
         return;
       }
 
-      // 2. VALIDAR ESTADO DEL INVENTARIO (API)
       try {
         const idSucursal = user?.sucursalId || user?.idsucursal || null;
         const validacion = await validarPuedeEscanear(idSucursal);
@@ -101,10 +106,9 @@ export default function ScannerScreen({
   }
 
   const handleScan = async (result) => {
-    // 🆕 3. DOBLE VALIDACIÓN DE SUCURSAL AL ESCANEAR
     const sucursalUser = String(user?.sucursalId || user?.idsucursal || '').trim();
     const sucursalInv = String(inventarioActivoParam?.idsucursal_inventario || '').trim();
-    
+
     if (sucursalInv && sucursalUser && sucursalUser !== sucursalInv) {
       Alert.alert('⛔ Acción bloqueada', 'No puedes escanear productos porque no estás logueado en la sucursal de este inventario.');
       return;
@@ -114,75 +118,122 @@ export default function ScannerScreen({
       Alert.alert('⛔ Inventario no disponible', 'El inventario no está activo para escanear.', [{ text: 'OK', onPress: onClose }]);
       return;
     }
-    
+
     if (scanned || loading) return;
     setScanned(true);
     setLoading(true);
-    
+
     const barcode = result.data;
-    
+
     try {
       const idAlmacen = Number(
-        inventarioActivoParam?.idtipoalmacen || 
-        user?.idtipoalmacen || 
+        inventarioActivoParam?.idtipoalmacen ||
+        user?.idtipoalmacen ||
         0
       );
-      
+
       let productFromCatalog = null;
 
       if (idAlmacen === ALMACEN_PRODUCTO_TERMINADO) {
         console.log('🔍 [Scanner] Usando API General PT para:', barcode);
-        
+
         const sucursalId = user?.sucursalId || 0;
         const res = await obtenerInfoProductoGeneral(barcode, 0, sucursalId);
-        
+
         if (res) {
-           productFromCatalog = {
-             ...res,
-             codigobarra: res.codigoBarras,
-             idProducto: res.idproducto,
-             descripcion: res.descripcion,
-             numLote: res.numeroLote || '', 
-             fechaRecepcion: res.fecharecepcion, 
-             fechaValidez: res.fechavalidez, 
-               fechaFabricacion: res.fechafabricacion || '1900-01-01T00:00:00',   
-           };
+          productFromCatalog = {
+            ...res,
+            codigobarra: res.codigoBarras,
+            idProducto: res.idproducto,
+            descripcion: res.descripcion,
+            numLote: res.numeroLote || '',
+            fechaRecepcion: res.fecharecepcion,
+            fechaValidez: res.fechavalidez,
+            fechaFabricacion: res.fechafabricacion || '1900-01-01T00:00:00',
+          };
         }
       } else {
         console.log('🔍 [Scanner] Usando API general antigua para:', barcode);
         const res = await getProductByBarcode(barcode);
         productFromCatalog = res;
       }
-      
+
       if (!productFromCatalog || (!productFromCatalog.codigobarra && !productFromCatalog.codigoBarras)) {
         Alert.alert('❌ Producto no encontrado', `El código ${barcode} no está registrado en el catálogo.`);
         setScanned(false);
+        setLoading(false);
         return;
       }
-      
+
       if (!productFromCatalog.codigobarra && productFromCatalog.codigoBarras) {
-         productFromCatalog.codigobarra = productFromCatalog.codigoBarras;
+        productFromCatalog.codigobarra = productFromCatalog.codigoBarras;
       }
-      
+
+      // =====================================================
+      // 👇 VALIDAR QUE EL PRODUCTO PERTENEZCA AL ALMACÉN DEL INVENTARIO
+      // =====================================================
+      if (almacenesDelInventario.length > 0) {
+        try {
+          // Consultar lotes filtrados por idtipoalmacen del inventario
+          const idsAlmacenesStr = almacenesDelInventario.join(',');
+          const lotesRes = await obtenerLotesGeneral(
+            barcode,
+            user?.sucursalId || 0,
+            idsAlmacenesStr   // 👈 filtra por los almacenes del inventario
+          );
+
+          const lotesFiltrados = Array.isArray(lotesRes?.data) ? lotesRes.data : [];
+
+          if (lotesFiltrados.length === 0) {
+            Alert.alert(
+              '⛔ Producto de otro almacén',
+              `El producto ${barcode} no tiene lotes en el/los almacén(es): ${almacenesDelInventario.join(', ')}.\n\n` +
+              `Solo puedes escanear productos del almacén(es) del inventario activo.`
+            );
+            setScanned(false);
+            setLoading(false);
+            return;
+          }
+
+          // Verificar que al menos un lote coincida con un almacén permitido
+          const idAlmacenProducto = String(
+            lotesFiltrados[0]?.idalmacen ?? lotesFiltrados[0]?.idalmacensucursal ?? ''
+          ).trim();
+
+          if (idAlmacenProducto && !almacenesDelInventario.includes(idAlmacenProducto)) {
+            Alert.alert(
+              '⛔ Producto de otro almacén',
+              `El producto ${barcode} pertenece al almacén ${idAlmacenProducto}, pero el inventario activo solo permite: ${almacenesDelInventario.join(', ')}.`
+            );
+            setScanned(false);
+            setLoading(false);
+            return;
+          }
+        } catch (e) {
+          console.warn('⚠️ No se pudo validar el almacén del producto:', e);
+          // Si falla la validación, no bloqueamos el escaneo
+        }
+      }
+
       const productOrigenId = productFromCatalog.idsucursal || null;
       const productOrigenNombre = productFromCatalog.nombresucursal || '';
       const destino = calcularSucursalDestino(user, productOrigenId, productOrigenNombre);
-      
+
       onClose();
 
       const conteoParaEditar = Number(
         inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1
       );
-      
-      navigation.navigate('EditProduct', { 
-        barcode: barcode, 
+
+      navigation.navigate('EditProduct', {
+        barcode: barcode,
         isNew: true,
         user: user,
         esObligatorio: true,
         fromScanner: true,
-        idaperturainventario: idaperturainventario, 
+        idaperturainventario: idaperturainventario,
         idtipoalmacen: inventarioActivoParam?.idtipoalmacen || null,
-        inventarioActivo: inventarioActivoParam,  
+        inventarioActivo: inventarioActivoParam,
         conteoActual: conteoParaEditar,
         productoData: {
           ...productFromCatalog,
@@ -190,7 +241,7 @@ export default function ScannerScreen({
           sucursal_destino: destino.sucursal_destino,
         }
       });
-      
+
     } catch (error) {
       console.error('❌ Error:', error);
       Alert.alert('Error', 'Error al procesar el producto');
@@ -202,9 +253,9 @@ export default function ScannerScreen({
 
   return (
     <View style={styles.container}>
-      <CameraView 
-        style={styles.camera} 
-        facing="back" 
+      <CameraView
+        style={styles.camera}
+        facing="back"
         onBarcodeScanned={handleScan}
         barcodeScannerSettings={{ barcodeTypes: ["qr", "ean13", "ean8", "code128", "code39"] }}
       />

@@ -93,7 +93,7 @@ const agruparLotesGeneral = (
       key: `${item.idproductolote || idx}`,
       idproductolote: item.idproductolote,
       idalmacensucursal: item.idalmacensucursal,
-       idalmacen: item.idalmacen,
+      idalmacen: item.idalmacen,
       numeroLote: numLote,
       fechaRecepcion: fRecepcionRaw,
       fechaValidez: fValidezRaw,
@@ -114,7 +114,7 @@ const agruparLotesGeneral = (
         fechaRecepcion: fRecepcionRaw,
         fechaFabricacion: item.fechafabricacion || item.fechaFabricacion || null,
         idalmacensucursal: item.idalmacensucursal,
-         idalmacen: item.idalmacen,
+        idalmacen: item.idalmacen,
         idsucursal: idsucursal,
         nombresucursal: item.nombresucursal || defaultSucursalNombre,
         cantidadExistencial: cantExistNum,
@@ -243,7 +243,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
   const loteRowRefs = useRef({});
   const scrolledToLoteRef = useRef(false);
 
-  // 👇 HOOK DEL TEMPORIZADOR (usa `saving` que ya tienes)
+  // 👇 HOOK DEL TEMPORIZADOR
   useEffect(() => {
     let interval = null;
     if (saving) {
@@ -436,9 +436,9 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           ) || ''
         ).trim();
 
-          const idAlmacenReg = String(
-    pick(reg, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen') || ''
-  ).trim();
+        const idAlmacenReg = String(
+          pick(reg, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen') || ''
+        ).trim();
 
         const autorOriginal = {
           idEmpleado: pick(reg, 'IdEmpleado', 'idEmpleado', 'idempleado') || null,
@@ -474,7 +474,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
             fechaRecepcion: fechaRecepRaw || null,
             cantidadExistencial: 0,
             idsucursal: idSucursalReg,
-             idalmacen: idAlmacenReg ? Number(idAlmacenReg) : null, 
+            idalmacen: idAlmacenReg ? Number(idAlmacenReg) : null,
             nombresucursal:
               pick(reg, 'nombresucursal', 'nombresucursal_logueado') || '',
             cantInput: '',
@@ -524,7 +524,12 @@ export default function EditProductScreen({ route, navigation: navigationProp })
 
       const todosLosGrupos = Array.from(gruposMap.values());
 
+      // 👇 IDs del usuario actual para filtrar
+      const userIdActual = String(user?.id ?? '');
+      const usernameActual = String(user?.username ?? '').toUpperCase();
+
       todosLosGrupos.forEach((grupo) => {
+        // C1, C2, C3: AGRUPADO (todos los usuarios)
         grupo.conteosPorLote = {
           1: grupo.subLotes.filter((s) => Number(s.conteo || 1) === 1).reduce((sum, s) => sum + (s.cantNueva || 0), 0),
           2: grupo.subLotes.filter((s) => Number(s.conteo || 1) === 2).reduce((sum, s) => sum + (s.cantNueva || 0), 0),
@@ -539,6 +544,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         const ubicUnicas = [...new Set(grupo.ubicacionesRegistradas.filter(Boolean))];
         grupo.ubicacionAgrupada = ubicUnicas.length > 0 ? ubicUnicas.join('/') : '-';
 
+        // Cant.: SOLO el usuario actual en el conteo actual
         let cantUsuarioActual = 0;
         let ubicUsuarioActual = '';
         let tieneRegistroPropio = false;
@@ -546,7 +552,13 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         grupo.subLotes.forEach((sub) => {
           const esDelConteoActual = Number(sub.conteo || 1) === conteoActual;
 
-          if (esDelConteoActual && (sub.cantNueva || 0) > 0) {
+          const idSub = String(sub.autorOriginal?.idEmpleado ?? sub.autorOriginal?.idusuario ?? '');
+          const userSub = String(sub.autorOriginal?.usuarioRegistro ?? '').toUpperCase();
+          const esDelUsuarioActual =
+            (userIdActual && idSub === userIdActual) ||
+            (usernameActual && userSub === usernameActual);
+
+          if (esDelConteoActual && esDelUsuarioActual && (sub.cantNueva || 0) > 0) {
             tieneRegistroPropio = true;
             cantUsuarioActual += sub.cantNueva || 0;
             if (sub.ubicacion && !ubicUsuarioActual) {
@@ -863,7 +875,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           sucursal_destino: nombreSucursalDestino,
           ubicacion: ubicacionLote,
           cant_Nueva: cantNuevaFinal,
-         idtipoalmacen: lote.idalmacen ?? null,
+          idtipoalmacen: lote.idalmacen ?? null,
         };
 
         const res = await insertTomaInventario(payload, user, idAperturaParaEnviar, conteoActual);
@@ -1199,7 +1211,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         </View>
       </Modal>
 
-      {/* 👇 OVERLAY AL GUARDAR */}
       <LoadingOverlay
         visible={saving}
         texto="Guardando producto..."
@@ -1264,7 +1275,6 @@ const styles = StyleSheet.create({
   modalTitle: { fontSize: 18, fontWeight: 'bold', color: '#2c3e50', textAlign: 'center', marginBottom: 5 },
   modalInput: { borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, padding: 10, fontSize: 16, marginBottom: 15 },
 
-  // 👇 ESTILOS DEL OVERLAY
   loadingOverlay: {
     position: 'absolute',
     top: 0, left: 0, right: 0, bottom: 0,
