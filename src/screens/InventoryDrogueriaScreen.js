@@ -12,7 +12,8 @@ import {
   exportarReporteExcelDrogueria,
   agruparItemsParaExcelDrogueria,
   ObtenerTodosProductosSucursalDrogueria,
-  getInventarioEstado
+  getInventarioEstado,
+  obtenerEstadoAperturaActual
 } from '../services/api';
 import { agruparProductosVistaDrogueria, formatearFechaCorta } from '../utils/drogueriaLotes';
 import { useFocusEffect } from '@react-navigation/native';
@@ -534,22 +535,149 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
     );
   };
 
+  const verificarEstadoEnVivo = async () => {
+    const idaperturainventario =
+      idAperturaState ||
+      inventarioActivoState?.idaperturainventario ||
+      inventarioActivoState?.id ||
+      route.params?.inventarioActivo?.idaperturainventario ||
+      route.params?.idaperturainventario ||
+      null;
+
+    if (!idaperturainventario) {
+      Alert.alert('⛔ Inventario no activo', 'No hay un inventario iniciado actualmente.');
+      return { permitido: false };
+    }
+
+    const resEstado = await obtenerEstadoAperturaActual(idaperturainventario);
+    if (!resEstado.ok) {
+      Alert.alert(
+        '⚠️ Error de conexión',
+        resEstado.error || 'No se pudo verificar el estado actual del inventario. Intente nuevamente.'
+      );
+      return { permitido: false };
+    }
+
+    if (!resEstado.encontrado || !resEstado.activo) {
+      setInventarioEstado('FINALIZADO');
+      Alert.alert(
+        '⛔ Inventario Finalizado',
+        'El administrador finalizó este inventario. Ya no se pueden escanear, editar ni eliminar productos.',
+        [{ text: 'OK', onPress: () => navigation.replace('SelectInventory', { user }) }]
+      );
+      return { permitido: false };
+    }
+
+    const conteoAnterior = Number(inventarioActivoState?.conteo_actual ?? conteoActual ?? 1);
+    const conteoVigente = Number(resEstado.conteoActual || 1);
+    const cambioConteo = conteoVigente !== conteoAnterior;
+
+    const invActualizado = {
+      ...(inventarioActivoState || {}),
+      ...(resEstado.inventario || {}),
+      idaperturainventario,
+      idubicacion: resEstado.inventario?.idubicacion ?? idUbicacion,
+      conteo_actual: conteoVigente,
+      estado: resEstado.estado,
+    };
+
+    if (resEstado.inventario?.tipo) setTipoInventario(resEstado.inventario.tipo);
+    setInventarioEstado(resEstado.estado);
+    setConteoActual(conteoVigente);
+    setInventarioActivoState(invActualizado);
+
+    return {
+      permitido: true,
+      idaperturainventario,
+      conteoAnterior,
+      conteoVigente,
+      cambioConteo,
+      inventarioActualizado: invActualizado,
+    };
+  };
+
+  const handleAbrirScanner = async () => {
+    const check = await verificarEstadoEnVivo();
+    if (!check.permitido) return;
+
+    if (check.cambioConteo) {
+      loadProducts(true);
+      Alert.alert(
+        '🔁 Cambio de Conteo Detectado',
+        `El administrador avanzó el inventario del Conteo ${check.conteoAnterior} al Conteo ${check.conteoVigente}.\n\nTu pantalla ya se actualizó al Conteo ${check.conteoVigente}.`,
+        [
+          { text: 'Cancelar', style: 'cancel' },
+          { text: `Continuar (Conteo ${check.conteoVigente})`, onPress: () => setShowScanner(true) }
+        ]
+      );
+      return;
+    }
+
+    setShowScanner(true);
+  };
+
+  const handleEditarItem = async (item) => {
+    const check = await verificarEstadoEnVivo();
+    if (!check.permitido) return;
+
+    const navegarAEdicion = () => {
+      navigation.navigate('EditProductDrogueria', {
+        barcode: item.codigobarra,
+        isNew: false,
+        user: user,
+        idaperturainventario: check.idaperturainventario,
+        inventarioActivo: check.inventarioActualizado,
+        idubicacion: check.inventarioActualizado?.idubicacion ?? idUbicacion,
+        conteoActual: check.conteoVigente
+      });
+    };
+
+    if (check.cambioConteo) {
+      loadProducts(true);
+      Alert.alert(
+        '🔁 Cambio de Conteo Detectado',
+        `El administrador avanzó el inventario del Conteo ${check.conteoAnterior} al Conteo ${check.conteoVigente}.\n\nEl producto se abrirá ahora para registrar en el Conteo ${check.conteoVigente}.`,
+        [
+          { text: 'Cancelar', style: 'cancel' },
+          { text: `Abrir (Conteo ${check.conteoVigente})`, onPress: navegarAEdicion }
+        ]
+      );
+      return;
+    }
+
+    navegarAEdicion();
+  };
+
   const deleteItem = async (item) => {
-    if (conteoActual >= 2 && !item.tieneRegistroEnConteo?.[conteoActual]) {
+    const check = await verificarEstadoEnVivo();
+    if (!check.permitido) return;
+
+    if (check.cambioConteo) {
+      await loadProducts(true);
+      Alert.alert(
+        '🔁 Cambio de Conteo Detectado',
+        `El inventario pasó del Conteo ${check.conteoAnterior} al Conteo ${check.conteoVigente}.\n\nSe actualizó la pantalla. Ya no se pueden eliminar registros del Conteo ${check.conteoAnterior}.`
+      );
+      return;
+    }
+
+    const conteoVigente = check.conteoVigente;
+
+    if (conteoVigente >= 2 && !item.tieneRegistroEnConteo?.[conteoVigente]) {
       Alert.alert(
         'Aviso',
-        `Este producto aún no tiene registros en el Conteo ${conteoActual} (solo en conteos previos).\n\nPara corregir el stock en este conteo, utilice el botón "✏️ Editar".`
+        `Este producto aún no tiene registros en el Conteo ${conteoVigente} (solo en conteos previos).\n\nPara corregir el stock en este conteo, utilice el botón "✏️ Editar".`
       );
       return;
     }
 
     const mensajeConfirmacion =
-      conteoActual >= 2
-        ? `¿Desea eliminar los registros del Conteo ${conteoActual} de ${item.name} (${item.codigobarra})?\n\nLos registros de conteos anteriores se mantendrán intactos.`
+      conteoVigente >= 2
+        ? `¿Desea eliminar los registros del Conteo ${conteoVigente} de ${item.name} (${item.codigobarra})?\n\nLos registros de conteos anteriores se mantendrán intactos.`
         : `¿Desea eliminar todos los lotes registrados de ${item.name} (${item.codigobarra})?`;
 
     Alert.alert(
-      conteoActual >= 2 ? `Eliminar registro (Conteo ${conteoActual})` : 'Eliminar producto',
+      conteoVigente >= 2 ? `Eliminar registro (Conteo ${conteoVigente})` : 'Eliminar producto',
       mensajeConfirmacion,
       [
         { text: 'Cancelar', style: 'cancel' },
@@ -558,14 +686,15 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
           style: 'destructive',
           onPress: async () => {
             try {
-              const idaperturainventario = idAperturaState || inventarioActivoState?.idaperturainventario || inventarioActivoState?.id || null;
-              console.log('🗑️ Droguería - Eliminando Inventario de Producto:', item.codigobarra, 'Apertura:', idaperturainventario, 'Conteo:', conteoActual);
-              const result = await eliminarProductoInventariadoDrogueria(item.codigobarra, idaperturainventario, conteoActual);
+              const idaperturainventario = check.idaperturainventario;
+              console.log('🗑️ Droguería - Eliminando Inventario de Producto:', item.codigobarra, 'Apertura:', idaperturainventario, 'Conteo:', conteoVigente);
+              const result = await eliminarProductoInventariadoDrogueria(item.codigobarra, idaperturainventario, conteoVigente);
               
               if (result.success) {
                 await loadProducts();
                 Alert.alert('✅ Éxito', result.message || 'Registro eliminado correctamente');
               } else {
+                await loadProducts(true);
                 Alert.alert('❌ Error', result.message || 'No se pudo eliminar el producto');
               }
             } catch (error) {
@@ -1071,22 +1200,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
                 <View style={styles.actionButtons}>
                   <TouchableOpacity 
                     style={styles.editProductButton}
-                    onPress={() => {
-                      const idaperturainventario = idAperturaState || inventarioActivoState?.idaperturainventario || inventarioActivoState?.id || null;
-                      const conteoParaEditar = Number(inventarioActivoState?.conteo_actual ?? conteoActual ?? 1);
-                      navigation.navigate('EditProductDrogueria', { 
-                        barcode: item.codigobarra,
-                        isNew: false,
-                        user: user,
-                        idaperturainventario: idaperturainventario,
-                        inventarioActivo: {
-                          ...(inventarioActivoState || { idaperturainventario, idubicacion: idUbicacion }),
-                          conteo_actual: conteoParaEditar
-                        },
-                        idubicacion: idUbicacion,
-                        conteoActual: conteoParaEditar
-                      });
-                    }}
+                    onPress={() => handleEditarItem(item)}
                   >
                     <Text style={styles.editText}>✏️ Editar</Text>
                   </TouchableOpacity>
@@ -1125,7 +1239,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
       <View style={styles.buttonRow}>
         <TouchableOpacity 
           style={[styles.button, styles.scanButton]} 
-          onPress={() => setShowScanner(true)}
+          onPress={handleAbrirScanner}
           disabled={isExporting}
         >
           <Text style={styles.buttonText}>📷 Escanear</Text>

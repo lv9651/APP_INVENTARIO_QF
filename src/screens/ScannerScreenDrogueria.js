@@ -3,7 +3,8 @@ import { View, Text, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import {
   validarPuedeEscanear,
-  obtenerProductoInventariadoDrogueria
+  obtenerProductoInventariadoDrogueria,
+  obtenerEstadoAperturaActual
 } from '../services/api';
 
 export default function ScannerScreenDrogueria({
@@ -21,6 +22,9 @@ export default function ScannerScreenDrogueria({
   const [scanned, setScanned] = useState(false);
   const [loading, setLoading] = useState(false);
   const [inventarioActivo, setInventarioActivo] = useState(true);
+  const [conteoVigente, setConteoVigente] = useState(
+    Number(inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1)
+  );
 
   useEffect(() => {
     const verificarEstado = async () => {
@@ -36,6 +40,25 @@ export default function ScannerScreenDrogueria({
             validacion.mensaje,
             [{ text: 'OK', onPress: onClose }]
           );
+          return;
+        }
+
+        if (idaperturainventario) {
+          const estadoVivo = await obtenerEstadoAperturaActual(idaperturainventario);
+          if (estadoVivo.ok) {
+            if (!estadoVivo.encontrado || !estadoVivo.activo) {
+              setInventarioActivo(false);
+              Alert.alert(
+                '⛔ Inventario Finalizado',
+                'Este inventario ya fue finalizado por el administrador.',
+                [{ text: 'OK', onPress: onClose }]
+              );
+              return;
+            }
+            if (estadoVivo.conteoActual) {
+              setConteoVigente(Number(estadoVivo.conteoActual));
+            }
+          }
         }
       } catch (error) {
         console.error('Error al verificar estado en Droguería:', error);
@@ -43,7 +66,7 @@ export default function ScannerScreenDrogueria({
     };
 
     verificarEstado();
-  }, [user]);
+  }, [user, idaperturainventario]);
 
   if (!permission) {
     return (
@@ -85,6 +108,39 @@ export default function ScannerScreenDrogueria({
     console.log('📷 [Droguería] Código escaneado:', barcode);
 
     try {
+      // 0. Validar en vivo estado y conteo_actual real en BD antes de procesar el escaneo
+      let conteoFinal = Number(conteoVigente ?? inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1);
+      let cambioConteoDetectado = false;
+      const conteoPrevio = conteoFinal;
+
+      if (idaperturainventario) {
+        const estadoVivo = await obtenerEstadoAperturaActual(idaperturainventario);
+        if (!estadoVivo.ok) {
+          Alert.alert(
+            '⚠️ Error de conexión',
+            estadoVivo.error || 'No se pudo verificar el estado del inventario. Intente escanear nuevamente.',
+            [{ text: 'OK', onPress: () => setScanned(false) }]
+          );
+          return;
+        }
+        if (!estadoVivo.encontrado || !estadoVivo.activo) {
+          setInventarioActivo(false);
+          Alert.alert(
+            '⛔ Inventario Finalizado',
+            'El administrador finalizó este inventario mientras escaneabas.',
+            [{ text: 'OK', onPress: onClose }]
+          );
+          return;
+        }
+        if (estadoVivo.conteoActual) {
+          conteoFinal = Number(estadoVivo.conteoActual);
+          if (conteoFinal !== conteoPrevio) {
+            cambioConteoDetectado = true;
+            setConteoVigente(conteoFinal);
+          }
+        }
+      }
+
       // 1. Verificar si el producto ya existe en los registros locales en memoria
       let yaExiste = Array.isArray(existingProducts) && existingProducts.some(p =>
         (p.CodigoBarra || p.codigobarra || p.codigoBarra) === barcode
@@ -103,11 +159,9 @@ export default function ScannerScreenDrogueria({
         }
       }
 
-      console.log(`📤 Scanner Droguería - Barcode: ${barcode} - Modo: ${yaExiste ? 'EDICIÓN' : 'NUEVO'}`);
-      onClose();
+      console.log(`📤 Scanner Droguería - Barcode: ${barcode} - Modo: ${yaExiste ? 'EDICIÓN' : 'NUEVO'} - Conteo: ${conteoFinal}`);
 
       const ubiFinal = idubicacion || inventarioActivoParam?.idubicacion || null;
-      const conteoFinal = Number(inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1);
       const invActivoCompleto = (inventarioActivoParam && typeof inventarioActivoParam === 'object')
         ? {
             ...inventarioActivoParam,
@@ -123,30 +177,41 @@ export default function ScannerScreenDrogueria({
             conteo_actual: conteoFinal
           };
 
-      if (yaExiste) {
-        // Redirigir en modo EDICIÓN / RECONTEO para evitar duplicados
-        navigation.navigate('EditProductDrogueria', {
-          barcode: barcode,
-          isNew: false,
-          user: user,
-          fromScanner: false,
-          idaperturainventario: idaperturainventario,
-          inventarioActivo: invActivoCompleto,
-          idubicacion: ubiFinal,
-          conteoActual: conteoFinal
-        });
+      const navegarAProducto = () => {
+        onClose();
+        if (yaExiste) {
+          navigation.navigate('EditProductDrogueria', {
+            barcode: barcode,
+            isNew: false,
+            user: user,
+            fromScanner: false,
+            idaperturainventario: idaperturainventario,
+            inventarioActivo: invActivoCompleto,
+            idubicacion: ubiFinal,
+            conteoActual: conteoFinal
+          });
+        } else {
+          navigation.navigate('EditProductDrogueria', {
+            barcode: barcode,
+            isNew: true,
+            user: user,
+            fromScanner: true,
+            idaperturainventario: idaperturainventario,
+            inventarioActivo: invActivoCompleto,
+            idubicacion: ubiFinal,
+            conteoActual: conteoFinal
+          });
+        }
+      };
+
+      if (cambioConteoDetectado) {
+        Alert.alert(
+          '🔁 Cambio de Conteo Detectado',
+          `El administrador avanzó el inventario del Conteo ${conteoPrevio} al Conteo ${conteoFinal}.\n\nEl producto se abrirá ahora en el Conteo ${conteoFinal}.`,
+          [{ text: `Continuar (Conteo ${conteoFinal})`, onPress: navegarAProducto }]
+        );
       } else {
-        // Redirigir en modo NUEVO ESCANEO (INSERT)
-        navigation.navigate('EditProductDrogueria', {
-          barcode: barcode,
-          isNew: true,
-          user: user,
-          fromScanner: true,
-          idaperturainventario: idaperturainventario,
-          inventarioActivo: invActivoCompleto,
-          idubicacion: ubiFinal,
-          conteoActual: conteoFinal
-        });
+        navegarAProducto();
       }
     } catch (error) {
       console.error('❌ Error en escáner Droguería:', error);
@@ -170,8 +235,8 @@ export default function ScannerScreenDrogueria({
       <View style={styles.overlay}>
         <View style={styles.scanArea} />
         <Text style={styles.scanText}>
-          {Number(inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1) > 1
-            ? `Enfoca el código de barras · Conteo ${Number(inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1)}`
+          {conteoVigente > 1
+            ? `Enfoca el código de barras · Conteo ${conteoVigente}`
             : 'Enfoca el código de barras'}
         </Text>
         <TouchableOpacity style={styles.closeButton} onPress={onClose}>

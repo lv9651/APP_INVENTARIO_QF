@@ -310,6 +310,65 @@ export const getInventarioEstado = async () => {
   }
 };
 
+/**
+ * Consulta en vivo el estado y conteo_actual real de una apertura específica en BD.
+ * Distingue errores de red (ok: false) de un inventario realmente finalizado/inactivo.
+ */
+export const obtenerEstadoAperturaActual = async (idaperturainventario) => {
+  try {
+    if (!idaperturainventario) {
+      return { ok: false, error: 'Identificador de inventario no disponible' };
+    }
+
+    const response = await fetch(`${API_BASE_URL}/api/Etiqueta/estado-inventario`, {
+      headers: { Accept: 'application/json' },
+    });
+
+    if (!response.ok) {
+      return { ok: false, error: `Error HTTP ${response.status} al verificar estado del inventario` };
+    }
+
+    const result = await response.json();
+    const lista = Array.isArray(result?.data)
+      ? result.data
+      : Array.isArray(result)
+        ? result
+        : result?.idaperturainventario || result?.id
+          ? [result]
+          : [];
+
+    const inv = lista.find(
+      (item) => String(item?.idaperturainventario ?? item?.id ?? '') === String(idaperturainventario)
+    );
+
+    if (!inv) {
+      return {
+        ok: true,
+        encontrado: false,
+        activo: false,
+        estado: 'INACTIVO',
+        conteoActual: null,
+        inventario: null,
+      };
+    }
+
+    const estado = String(inv.estado || '').toUpperCase().trim();
+    const conteoActual = Number(inv.conteo_actual || 1);
+
+    return {
+      ok: true,
+      encontrado: true,
+      activo: estado === 'INICIADO',
+      estado,
+      conteoActual,
+      inventario: inv,
+    };
+  } catch (error) {
+    console.error('❌ [API] Error en obtenerEstadoAperturaActual:', error);
+    return { ok: false, error: error.message || 'No se pudo conectar con el servidor' };
+  }
+};
+
 // Iniciar inventario (solo ADMIN)
 export const iniciarInventario = async (tipo, usuario, idsucursal, idtipoalmacen = null) => {
   try {

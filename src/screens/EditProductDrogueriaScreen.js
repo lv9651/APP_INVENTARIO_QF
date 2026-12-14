@@ -17,7 +17,8 @@ import {
   obtenerProductoInventariadoDrogueria,
   updateProductoInventariadoDrogueria,
   GuardarEditarSububicacion,
-  ObtenerSububicacion
+  ObtenerSububicacion,
+  obtenerEstadoAperturaActual
 } from '../services/api';
 import { consolidarLotesDrogueria, obtenerTimestampFecha } from '../utils/drogueriaLotes';
 
@@ -55,11 +56,13 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
 
   const idUbicacionFinal = idubicacion || route.params?.inventarioActivo?.idubicacion || inventarioActivo?.idubicacion || null;
   const idAperturaFinal = idaperturainventario || route.params?.inventarioActivo?.idaperturainventario || route.params?.inventarioActivo?.id || inventarioActivo?.idaperturainventario || inventarioActivo?.id || null;
-  const conteoActual = Number(
-    inventarioActivo?.conteo_actual ??
-    route.params?.inventarioActivo?.conteo_actual ??
-    conteoActualParam ??
-    1
+  const [conteoActual, setConteoActual] = useState(
+    Number(
+      inventarioActivo?.conteo_actual ??
+      route.params?.inventarioActivo?.conteo_actual ??
+      conteoActualParam ??
+      1
+    )
   );
 
   const invActivoParaRegreso = route.params?.inventarioActivo || inventarioActivo
@@ -102,9 +105,32 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
     loadInitialData();
   }, []);
 
-  const loadInitialData = async () => {
+  const loadInitialData = async (conteoOverride = null) => {
     setLoading(true);
     try {
+      let conteoEfectivo = Number(conteoOverride ?? conteoActual ?? 1);
+
+      if (conteoOverride === null && idAperturaFinal) {
+        const estadoVivo = await obtenerEstadoAperturaActual(idAperturaFinal);
+        if (estadoVivo.ok) {
+          if (!estadoVivo.encontrado || !estadoVivo.activo) {
+            Alert.alert(
+              '⛔ Inventario Finalizado',
+              'Este inventario fue finalizado por el administrador. No se pueden registrar ni editar productos.',
+              [{ text: 'OK', onPress: () => navigation.replace('SelectInventory', { user }) }]
+            );
+            setLoading(false);
+            return;
+          }
+          if (estadoVivo.conteoActual) {
+            conteoEfectivo = Number(estadoVivo.conteoActual);
+            if (conteoEfectivo !== conteoActual) {
+              setConteoActual(conteoEfectivo);
+            }
+          }
+        }
+      }
+
       if (fromScanner || isNew) {
         // ==========================================
         // CASO 1: VIENE DEL ESCÁNER / NUEVO PRODUCTO
@@ -160,7 +186,7 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
         const lotesAgrupados = agruparLotes(
           rawLotesList, 
           false,
-          conteoActual,
+          conteoEfectivo,
           user?.sucursalId || 66, 
           user?.sucursalNombre || 'Q. F. DROGUERIA'
         );
@@ -197,7 +223,7 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
         // ==========================================
         // CASO 2: EDITAR PRODUCTO YA INVENTARIADO
         // ==========================================
-        console.log('✏️ Droguería - Cargando producto ya inventariado:', barcode, 'Apertura:', idAperturaFinal, 'Conteo:', conteoActual);
+        console.log('✏️ Droguería - Cargando producto ya inventariado:', barcode, 'Apertura:', idAperturaFinal, 'Conteo:', conteoEfectivo);
 
         const data = await obtenerProductoInventariadoDrogueria(barcode, idAperturaFinal);
         console.log('📦 Producto inventariado obtenido:', data);
@@ -250,7 +276,7 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
         const lotesAgrupados = agruparLotes(
           rawList, 
           true,
-          conteoActual,
+          conteoEfectivo,
           primerReg.idsucursal || user?.sucursalId || 66, 
           primerReg.nombresucursal || user?.sucursalNombre || 'Q. F. DROGUERIA'
         );
@@ -341,6 +367,52 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
     setSaving(true);
 
     try {
+      // Validar en vivo contra BD que el inventario siga INICIADO y en el mismo conteo
+      if (idAperturaFinal) {
+        const estadoVivo = await obtenerEstadoAperturaActual(idAperturaFinal);
+        if (!estadoVivo.ok) {
+          Alert.alert(
+            '⚠️ Error de conexión',
+            estadoVivo.error || 'No se pudo verificar el estado actual del inventario. No se guardaron los cambios; intente nuevamente.'
+          );
+          setSaving(false);
+          return;
+        }
+
+        if (!estadoVivo.encontrado || !estadoVivo.activo) {
+          Alert.alert(
+            '⛔ Inventario Finalizado',
+            'El administrador finalizó este inventario mientras editabas. No se guardaron los cambios.',
+            [{ text: 'OK', onPress: () => navigation.replace('SelectInventory', { user }) }]
+          );
+          setSaving(false);
+          return;
+        }
+
+        const conteoBD = Number(estadoVivo.conteoActual || 1);
+        if (conteoBD !== conteoActual) {
+          const conteoAnterior = conteoActual;
+          setConteoActual(conteoBD);
+          setSaving(false);
+
+          if (fromScanner || isNew) {
+            Alert.alert(
+              '🔁 Cambio de Conteo Detectado',
+              `Estabas registrando en el Conteo ${conteoAnterior}, pero el administrador ya abrió el Conteo ${conteoBD}.\n\n` +
+              `Por seguridad no se guardó en el Conteo ${conteoAnterior}. Tus cantidades se mantuvieron en pantalla; verifica y presiona "💾 Guardar (Conteo ${conteoBD})" si deseas guardarlas en el Conteo ${conteoBD}.`
+            );
+          } else {
+            Alert.alert(
+              '🔁 Cambio de Conteo Detectado',
+              `Estabas editando en el Conteo ${conteoAnterior}, pero el administrador ya abrió el Conteo ${conteoBD}.\n\n` +
+              `Por seguridad no se guardó en el Conteo ${conteoAnterior}. La pantalla se actualizará al Conteo ${conteoBD} para que ingreses tu reconteo.`,
+              [{ text: `Actualizar a Conteo ${conteoBD}`, onPress: () => loadInitialData(conteoBD) }]
+            );
+          }
+          return;
+        }
+      }
+
       if (fromScanner || isNew) {
         // ==========================================
         // GUARDAR: INSERCIÓN (NUEVO ESCANEO)
