@@ -6,6 +6,7 @@ import {
   validarPuedeEscanear,
   obtenerInfoProductoGeneral,
   obtenerLotesGeneral,
+  obtenerLotesProductoGeneral,
 } from '../services/api';
 
 const SUCURSAL_QF_ALMACEN = 22;
@@ -126,15 +127,12 @@ export default function ScannerScreen({
     const barcode = result.data;
 
     try {
-      const idAlmacen = Number(
-        inventarioActivoParam?.idtipoalmacen ||
-        user?.idtipoalmacen ||
-        0
-      );
+      const idAlmacenStr = String(inventarioActivoParam?.idtipoalmacen || '').trim();
+      const esPT = idAlmacenStr === String(ALMACEN_PRODUCTO_TERMINADO);
 
       let productFromCatalog = null;
 
-      if (idAlmacen === ALMACEN_PRODUCTO_TERMINADO) {
+      if (esPT) {
         console.log('🔍 [Scanner] Usando API General PT para:', barcode);
 
         const sucursalId = user?.sucursalId || 0;
@@ -174,13 +172,13 @@ export default function ScannerScreen({
       // =====================================================
       if (almacenesDelInventario.length > 0) {
         try {
-          // Consultar lotes filtrados por idtipoalmacen del inventario
           const idsAlmacenesStr = almacenesDelInventario.join(',');
-          const lotesRes = await obtenerLotesGeneral(
-            barcode,
-            user?.sucursalId || 0,
-            idsAlmacenesStr   // 👈 filtra por los almacenes del inventario
-          );
+
+          const lotesRes = esPT
+            ? await obtenerLotesProductoGeneral(barcode, 0, user?.sucursalId || 0)
+            : await obtenerLotesGeneral(barcode, user?.sucursalId || 0, idsAlmacenesStr);
+
+          console.log('🔍 [Scanner] lotesRes:', JSON.stringify(lotesRes));
 
           const lotesFiltrados = Array.isArray(lotesRes?.data) ? lotesRes.data : [];
 
@@ -195,23 +193,27 @@ export default function ScannerScreen({
             return;
           }
 
-          // Verificar que al menos un lote coincida con un almacén permitido
-          const idAlmacenProducto = String(
-            lotesFiltrados[0]?.idalmacen ?? lotesFiltrados[0]?.idalmacensucursal ?? ''
-          ).trim();
+          // 👇 SOLO validar idalmacen para NO-PT
+          //    Para PT, lotespt ya filtró por almacén (131)
+          if (!esPT) {
+            const idAlmacenProducto = String(
+              lotesFiltrados[0]?.idalmacen ?? lotesFiltrados[0]?.idAlmacen ?? ''
+            ).trim();
 
-          if (idAlmacenProducto && !almacenesDelInventario.includes(idAlmacenProducto)) {
-            Alert.alert(
-              '⛔ Producto de otro almacén',
-              `El producto ${barcode} pertenece al almacén ${idAlmacenProducto}, pero el inventario activo solo permite: ${almacenesDelInventario.join(', ')}.`
-            );
-            setScanned(false);
-            setLoading(false);
-            return;
+            console.log('🔍 [Scanner] idAlmacenProducto:', idAlmacenProducto);
+
+            if (idAlmacenProducto && !almacenesDelInventario.includes(idAlmacenProducto)) {
+              Alert.alert(
+                '⛔ Producto de otro almacén',
+                `El producto ${barcode} pertenece al almacén ${idAlmacenProducto}, pero el inventario activo solo permite: ${almacenesDelInventario.join(', ')}.`
+              );
+              setScanned(false);
+              setLoading(false);
+              return;
+            }
           }
         } catch (e) {
           console.warn('⚠️ No se pudo validar el almacén del producto:', e);
-          // Si falla la validación, no bloqueamos el escaneo
         }
       }
 
