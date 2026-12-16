@@ -107,7 +107,6 @@ export default function InventoryScreen({ navigation, route }) {
 
   const esSucursalCentral = String(idSucursalInventario) === ID_SUCURSAL_CENTRAL;
 
-  // 👇 almacenes permitidos según el inventario activo
   const almacenesDelInventario = getAlmacenesDelInventario(inventarioActivo);
 
   const estaHabilitado = (alm) => {
@@ -193,7 +192,7 @@ export default function InventoryScreen({ navigation, route }) {
   useFocusEffect(
     React.useCallback(() => {
       if (user) loadProducts();
-    }, [viewMode, user])
+    }, [viewMode, user, conteoActual])
   );
 
   useEffect(() => {
@@ -214,7 +213,6 @@ export default function InventoryScreen({ navigation, route }) {
     cargar();
   }, [conteoActual, inventarioActivo, user, isAdmin]);
 
-  // 👇 HELPER: filtrar productos por idtipoalmacen
   const filtrarPorAlmacen = (productos) => {
     if (!productos || productos.length === 0) return productos || [];
     if (almacenesDelInventario.length === 0) return productos;
@@ -223,7 +221,7 @@ export default function InventoryScreen({ navigation, route }) {
       const idAlm = String(
         prod.idtipoalmacen ?? prod.idTipoAlmacen ?? prod.idalmacen ?? ''
       ).trim();
-      if (!idAlm) return true; // si el registro no tiene idtipoalmacen, no filtrar
+      if (!idAlm) return true;
       return almacenesDelInventario.includes(idAlm);
     });
   };
@@ -255,7 +253,6 @@ export default function InventoryScreen({ navigation, route }) {
         return;
       }
 
-      // 👇 FILTRAR POR ALMACÉN DEL INVENTARIO
       productos = filtrarPorAlmacen(productos);
 
       const gruposMap = new Map();
@@ -326,27 +323,31 @@ export default function InventoryScreen({ navigation, route }) {
         }
       });
 
-      const itemsList = Array.from(gruposMap.values())
-        .map((grupo) => {
-          const cantExist = parseFloat(grupo.cantExistencial) || 0;
-          const c1 = grupo.conteos?.[1] || 0;
-          const c2 = grupo.conteos?.[2] || 0;
-          const c3 = grupo.conteos?.[3] || 0;
-          const totalContado = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
-          const diferencial = totalContado - cantExist;
+      // 👇 Construir items SIN filtrar todavía
+      const itemsList = Array.from(gruposMap.values()).map((grupo) => {
+        const cantExist = parseFloat(grupo.cantExistencial) || 0;
+        const c1 = grupo.conteos?.[1] || 0;
+        const c2 = grupo.conteos?.[2] || 0;
+        const c3 = grupo.conteos?.[3] || 0;
+        const totalContado = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
+        const diferencial = totalContado - cantExist;
 
-          return {
-            ...grupo,
-            cantExistencial: cantExist,
-            totalContado,
-            diferencial,
-            ubicacion: grupo.ubicaciones.length > 0 ? grupo.ubicaciones.join(', ') : '-',
-            lote: grupo.lotes.length === 1 ? grupo.lotes[0].numLote : `${grupo.lotes.length} lotes`,
-          };
-        })
-        .filter((grupo) => Number(grupo.diferencial || 0) !== 0);
+        return {
+          ...grupo,
+          cantExistencial: cantExist,
+          totalContado,
+          diferencial,
+          ubicacion: grupo.ubicaciones.length > 0 ? grupo.ubicaciones.join(', ') : '-',
+          lote: grupo.lotes.length === 1 ? grupo.lotes[0].numLote : `${grupo.lotes.length} lotes`,
+        };
+      });
 
-      setItems(itemsList);
+      // 👇 Conteo 1: todos. Conteo 2/3: solo los que tienen diferencial
+      const itemsFiltrados = conteoActual >= 2
+        ? itemsList.filter((grupo) => Number(grupo.diferencial || 0) !== 0)
+        : itemsList;
+
+      setItems(itemsFiltrados);
     } catch (error) {
       console.error('Error cargando productos:', error);
       setItems([]);
@@ -545,8 +546,28 @@ export default function InventoryScreen({ navigation, route }) {
         const conteo = Number(inv?.conteo_actual || conteoActual || 1);
         try {
           const result = await finalizarInventario(String(user?.id), id, conteo, finalizar);
-          if (result?.success) ok++;
-          else errores.push(`Apertura ${id}: ${result?.mensaje || result?.message || 'Error'}`);
+          if (result?.success) {
+            ok++;
+
+            // 👇 Si es cierre de conteo (no finalizar), actualizar conteoActual e inventarioActivo
+            if (!finalizar) {
+              const nuevoConteo = Number(result.conteo_actual || conteo + 1);
+              setConteoActual(nuevoConteo);
+
+              const invActualizado = {
+                ...inv,
+                conteo_actual: nuevoConteo,
+                estado: 'INICIADO',
+              };
+
+              navigation.setParams({ inventarioActivo: invActualizado });
+
+              // Forzar recarga de productos con el nuevo conteo
+              setTimeout(() => loadProducts(), 300);
+            }
+          } else {
+            errores.push(`Apertura ${id}: ${result?.mensaje || result?.message || 'Error'}`);
+          }
         } catch (e) {
           errores.push(`Apertura ${id}: ${e.message}`);
         }
@@ -725,7 +746,6 @@ export default function InventoryScreen({ navigation, route }) {
         ? (todosRaw || []).filter((r) => String(r.idaperturainventario) === String(idaperturainventario))
         : todosRaw || [];
 
-      // 👇 FILTRAR POR ALMACÉN DEL INVENTARIO
       todos = filtrarPorAlmacen(todos);
 
       if (!todos || todos.length === 0) {
@@ -814,7 +834,6 @@ export default function InventoryScreen({ navigation, route }) {
             })
             .join(' / ') || '-';
 
-        // 👇 ALMACÉN DEL LOTE (no del inventario)
         const obtenerAlmacenDelGrupo = () => {
           const regConAlmacen = arr.find((r) => {
             const v = pick(r, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen');
