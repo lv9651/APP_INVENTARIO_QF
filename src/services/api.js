@@ -2,8 +2,11 @@ import { createWebModule } from "expo-modules-core";
 import * as FileSystem from 'expo-file-system';
 import { consolidarLotesDrogueria } from '../utils/drogueriaLotes';
 
-const API_BASE_URL = 'http://192.168.101.16:5236'; // PRUEBAS
+const API_BASE_URL = 'http://apiqfventas.qf.com.pe'; // PRUEBAS
 //const API_BASE_URL = 'http://apiqfventas.qf.com.pe'; // PRODUCCION
+
+
+
 export const login = async (username, password) => {
   try {
     const response = await fetch(`${API_BASE_URL}/api/Principal/UsuarioAutenticacion`, {

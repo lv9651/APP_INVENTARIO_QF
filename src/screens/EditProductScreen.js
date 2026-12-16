@@ -11,7 +11,8 @@ import {
   obtenerLotesGeneral,
   eliminarTomaInventario,
   getInventarioEstado,
-  obtenerLotesProductoGeneral
+  obtenerLotesProductoGeneral,
+  obtenerInfoProductoGeneral,
 } from '../services/api';
 
 // 👇 OVERLAY (FUERA del componente)
@@ -50,6 +51,19 @@ const normalizarFecha = (fecha) => {
   }
 };
 
+// 👇 NUEVO: normaliza fechas para el backend (null o ISO válido, nunca "")
+const fechaParaApi = (fecha) => {
+  if (!fecha) return null;
+  const str = String(fecha).trim();
+  if (!str) return null;
+  if (/^\d{4}-\d{2}-\d{2}(T.*)?$/.test(str)) {
+    return str.includes('T') ? str : `${str}T00:00:00`;
+  }
+  const d = new Date(fecha);
+  if (!isNaN(d.getTime())) return d.toISOString();
+  return null;
+};
+
 const obtenerTimestamp = (fecha) => {
   if (!fecha) return 0;
   try {
@@ -72,32 +86,60 @@ const pick = (obj, ...keys) => {
 const agruparLotesGeneral = (
   rawList,
   defaultSucursalId = 66,
-  defaultSucursalNombre = 'Q. F. DROGUERIA'
+  defaultSucursalNombre = 'Q. F. DROGUERIA',
+  esPT = false
 ) => {
   if (!Array.isArray(rawList) || rawList.length === 0) return [];
 
   const gruposMap = new Map();
 
   rawList.forEach((item, idx) => {
-    const idProducto = String(item.idproducto || item.idProducto || '0').trim();
-    const numLote = String(item.numeroLote || item.numLote || 'S/L').trim();
-    const fValidezRaw = item.fechavalidez || item.fechaValidez || null;
-    const fRecepcionRaw = item.fecharecepcion || item.fechaRecepcion || null;
+    const idProducto = String(
+      item.idproducto || item.idProducto || item.idProductoGeneral || '0'
+    ).trim();
+
+    const numLote = String(
+      item.tolote || item.numeroLote || item.numLote || item.lote || 'S/L'
+    ).trim();
+
+    const fValidezRaw =
+      item.fechavalidez || item.fechaValidez || item.fecha_vencimiento || null;
+
+    const fRecepcionRaw =
+      item.fecharecepcion || item.fechaRecepcion || item.fecha_recepcion || null;
+
     const fRecepcionNorm = normalizarFecha(fRecepcionRaw);
-    const idsucursal = String(item.idsucursal || defaultSucursalId).trim();
-    const groupKey = `${idProducto}__${numLote.toUpperCase()}__${fRecepcionNorm}__${idsucursal}`;
+
+    const idsucursal = String(
+      item.idsucursal || item.idSucursal || defaultSucursalId
+    ).trim();
+
+    const idalmacen = String(
+      item.idalmacen ?? item.idAlmacen ?? item.idtipoalmacen ?? ''
+    ).trim();
+
+    const groupKey = esPT
+      ? `${idProducto}__${numLote.toUpperCase()}__${idsucursal}__${idalmacen}`
+      : `${idProducto}__${numLote.toUpperCase()}__${fRecepcionNorm}__${idsucursal}`;
+
     const cantExistNum =
-      parseFloat(item.cantidadExistencial ?? item.cantExistencial ?? 0) || 0;
+      parseFloat(
+        item.cantidadExistencial ??
+          item.cantExistencial ??
+          item.cantidad ??
+          0
+      ) || 0;
 
     const subLoteObj = {
-      key: `${item.idproductolote || idx}`,
-      idproductolote: item.idproductolote,
+      key: `${item.idproductolote || item.idlote || idx}`,
+      idproductolote: item.idproductolote || item.idlote,
       idalmacensucursal: item.idalmacensucursal,
-      idalmacen: item.idalmacen,
+      idalmacen: item.idalmacen ?? item.idAlmacen ?? item.idtipoalmacen,
       numeroLote: numLote,
       fechaRecepcion: fRecepcionRaw,
       fechaValidez: fValidezRaw,
-      fechaFabricacion: item.fechafabricacion || item.fechaFabricacion || null,
+      fechaFabricacion:
+        item.fechafabricacion || item.fechaFabricacion || null,
       cantidadExistencial: cantExistNum,
       idsucursal: idsucursal,
       nombresucursal: item.nombresucursal || defaultSucursalNombre,
@@ -112,13 +154,15 @@ const agruparLotesGeneral = (
         numeroLote: numLote,
         fechaValidez: fValidezRaw,
         fechaRecepcion: fRecepcionRaw,
-        fechaFabricacion: item.fechafabricacion || item.fechaFabricacion || null,
+        fechaFabricacion:
+          item.fechafabricacion || item.fechaFabricacion || null,
         idalmacensucursal: item.idalmacensucursal,
-        idalmacen: item.idalmacen,
+        idalmacen: item.idalmacen ?? item.idAlmacen ?? item.idtipoalmacen,
         idsucursal: idsucursal,
         nombresucursal: item.nombresucursal || defaultSucursalNombre,
         cantidadExistencial: cantExistNum,
         subLotes: [subLoteObj],
+        subLotesOcultos: [],
         cantInput: '',
         ubicacionInput: '',
         isModified: false,
@@ -144,6 +188,17 @@ const agruparLotesGeneral = (
       if (tB !== tA) return tB - tA;
       return (Number(b.idproductolote) || 0) - (Number(a.idproductolote) || 0);
     });
+
+    if (esPT) {
+      const masReciente = grupo.subLotes[0];
+      if (masReciente) {
+        grupo.fechaRecepcion = masReciente.fechaRecepcion;
+        grupo.fechaValidez = masReciente.fechaValidez ?? grupo.fechaValidez;
+        grupo.fechaFabricacion =
+          masReciente.fechaFabricacion ?? grupo.fechaFabricacion;
+      }
+      grupo.subLotesOcultos = grupo.subLotes.slice(1);
+    }
   });
 
   return grupos;
@@ -195,19 +250,32 @@ export default function EditProductScreen({ route, navigation: navigationProp })
   const esSucursalConTabs =
     sucursalUsuario === SUCURSAL_ORVIT || sucursalUsuario === SUCURSAL_QF_ALMACEN;
 
+  const esInventarioPT =
+    Number(inventarioActivo?.idtipoalmacen || idtipoalmacen || 0) ===
+    ALMACEN_PRODUCTO_TERMINADO;
+
   const [tabActivo, setTabActivo] = useState('ORVIT');
   const [loteEscaneadoInfo, setLoteEscaneadoInfo] = useState(null);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // 👇 ESTADOS DEL OVERLAY
   const [procesandoSegundos, setProcesandoSegundos] = useState(0);
 
   const [modalEditarVisible, setModalEditarVisible] = useState(false);
   const [loteEditando, setLoteEditando] = useState(null);
   const [inputCantidad, setInputCantidad] = useState('');
   const [inputUbicacion, setInputUbicacion] = useState('');
+
+  // 👇 Modal lote manual (solo PT, solo 3 campos)
+  const [modalLoteManualVisible, setModalLoteManualVisible] = useState(false);
+  const [manualNumLote, setManualNumLote] = useState('');
+  const [manualCantidad, setManualCantidad] = useState('');
+  const [manualUbicacion, setManualUbicacion] = useState('');
+
+  const [productoNoEncontrado, setProductoNoEncontrado] = useState(false);
+  const [idProductoManual, setIdProductoManual] = useState('');
+  const [buscandoPorId, setBuscandoPorId] = useState(false);
 
   const [product, setProduct] = useState({
     idProducto: '',
@@ -243,7 +311,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
   const loteRowRefs = useRef({});
   const scrolledToLoteRef = useRef(false);
 
-  // 👇 HOOK DEL TEMPORIZADOR
   useEffect(() => {
     let interval = null;
     if (saving) {
@@ -327,13 +394,21 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     fromScanner, modoEditarReal, loteEscaneadoInfo, esSucursalConTabs,
   ]);
 
-  const cargarLotesTabPT = async (idsucursal, nombreSucursal, setLotesFn, setLoadingFn) => {
+  const cargarLotesTabPT = async (
+    idsucursal,
+    nombreSucursal,
+    setLotesFn,
+    setLoadingFn,
+    codigoOverride = null
+  ) => {
     setLoadingFn(true);
     try {
-      const res = await obtenerLotesProductoGeneral(barcode, 0, idsucursal);
+      const codigoActual = codigoOverride || product.codigobarra || barcode;
+
+      const res = await obtenerLotesProductoGeneral(codigoActual, 0, idsucursal);
 
       if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
-        const agrupados = agruparLotesGeneral(res.data, idsucursal, nombreSucursal);
+        const agrupados = agruparLotesGeneral(res.data, idsucursal, nombreSucursal, true);
         setLotesFn(agrupados);
       } else {
         setLotesFn([]);
@@ -355,7 +430,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         idtipoalmacen || inventarioActivo?.idtipoalmacen
       );
       if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
-        const agrupados = agruparLotesGeneral(res.data, idsucursal, nombreSucursal);
+        const agrupados = agruparLotesGeneral(res.data, idsucursal, nombreSucursal, false);
         setLotesFn(agrupados);
       } else {
         setLotesFn([]);
@@ -419,7 +494,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         const ubic = ubicRaw && ubicRaw !== '-' ? String(ubicRaw).trim() : '';
 
         const numLote = String(
-          pick(reg, 'NumLote', 'numLote', 'numeroLote') || 'S/L'
+          pick(reg, 'NumLote', 'numLote', 'numeroLote', 'tolote') || 'S/L'
         ).trim();
 
         const idToma =
@@ -459,7 +534,9 @@ export default function EditProductScreen({ route, navigation: navigationProp })
 
         const conteoReg = Number(pick(reg, 'conteo') || 1);
 
-        const groupKey = `${numLote.toUpperCase()}__${fRecepcionNorm}__${idSucursalReg}`;
+        const groupKey = esInventarioPT
+          ? `${numLote.toUpperCase()}__${idSucursalReg}__${idAlmacenReg}`
+          : `${numLote.toUpperCase()}__${fRecepcionNorm}__${idSucursalReg}`;
 
         if (!gruposMap.has(groupKey)) {
           gruposMap.set(groupKey, {
@@ -484,6 +561,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
             esDelScanner: false,
             autorOriginal,
             subLotes: [],
+            subLotesOcultos: [],
             cantidadRegistrada: 0,
             ubicacionesRegistradas: [],
             totalRegistrado: 0,
@@ -524,12 +602,29 @@ export default function EditProductScreen({ route, navigation: navigationProp })
 
       const todosLosGrupos = Array.from(gruposMap.values());
 
-      // 👇 IDs del usuario actual para filtrar
       const userIdActual = String(user?.id ?? '');
       const usernameActual = String(user?.username ?? '').toUpperCase();
 
       todosLosGrupos.forEach((grupo) => {
-        // C1, C2, C3: AGRUPADO (todos los usuarios)
+        if (esInventarioPT) {
+          grupo.subLotes.sort((a, b) => {
+            const tA = obtenerTimestamp(a.fechaRecepcion);
+            const tB = obtenerTimestamp(b.fechaRecepcion);
+            if (tB !== tA) return tB - tA;
+            return (Number(b.idTomaInventario) || 0) - (Number(a.idTomaInventario) || 0);
+          });
+
+          const masReciente = grupo.subLotes[0];
+          if (masReciente) {
+            grupo.fechaRecepcion = masReciente.fechaRecepcion;
+            grupo.fechaValidez = masReciente.fechaValidez ?? grupo.fechaValidez;
+            grupo.fechaFabricacion =
+              masReciente.fechaFabricacion ?? grupo.fechaFabricacion;
+            grupo.idTomaInventario = masReciente.idTomaInventario ?? grupo.idTomaInventario;
+          }
+          grupo.subLotesOcultos = grupo.subLotes.slice(1);
+        }
+
         grupo.conteosPorLote = {
           1: grupo.subLotes.filter((s) => Number(s.conteo || 1) === 1).reduce((sum, s) => sum + (s.cantNueva || 0), 0),
           2: grupo.subLotes.filter((s) => Number(s.conteo || 1) === 2).reduce((sum, s) => sum + (s.cantNueva || 0), 0),
@@ -544,7 +639,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         const ubicUnicas = [...new Set(grupo.ubicacionesRegistradas.filter(Boolean))];
         grupo.ubicacionAgrupada = ubicUnicas.length > 0 ? ubicUnicas.join('/') : '-';
 
-        // Cant.: SOLO el usuario actual en el conteo actual
         let cantUsuarioActual = 0;
         let ubicUsuarioActual = '';
         let tieneRegistroPropio = false;
@@ -672,6 +766,12 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           setModoEditarReal(false);
         }
 
+        const esPTInit = Number(idtipoalmacen || inventarioActivo?.idtipoalmacen || 0) === ALMACEN_PRODUCTO_TERMINADO;
+        const sinDatosProducto = !productoData.descripcion && !productoData.idProducto;
+        if (esPTInit && sinDatosProducto) {
+          setProductoNoEncontrado(true);
+        }
+
         setLoading(false);
         return;
       }
@@ -722,6 +822,153 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     } finally {
       setLoading(false);
     }
+  };
+
+  const reintentarConIdProducto = async () => {
+    const idProd = String(idProductoManual || '').trim();
+    if (!idProd) {
+      Alert.alert('Atención', 'Ingresa el ID de producto');
+      return;
+    }
+
+    setBuscandoPorId(true);
+    try {
+      const sucursalId = user?.sucursalId || 0;
+
+      const res = await obtenerInfoProductoGeneral(idProd, 0, sucursalId);
+
+      if (!res) {
+        Alert.alert('❌ No encontrado', `No se encontró el producto con ID ${idProd}`);
+        setBuscandoPorId(false);
+        return;
+      }
+
+      const productFromCatalog = {
+        ...res,
+        codigobarra: res.codigoBarras || res.codigobarra || '',
+        idProducto: res.idproducto ?? idProd,
+        descripcion: res.descripcion,
+        numLote: res.numeroLote || res.tolote || '',
+        fechaRecepcion: res.fecharecepcion,
+        fechaValidez: res.fechavalidez,
+        fechaFabricacion: res.fechafabricacion || '1900-01-01T00:00:00',
+      };
+
+      const codigoParaUsar =
+        productFromCatalog.codigobarra || String(productFromCatalog.idProducto);
+
+      setProduct((prev) => ({
+        ...prev,
+        idProducto: productFromCatalog.idProducto?.toString() || prev.idProducto,
+        descripcion: productFromCatalog.descripcion || prev.descripcion,
+        numLote: productFromCatalog.numLote || prev.numLote,
+        cantExistencial: productFromCatalog.cantExistencial?.toString() || prev.cantExistencial,
+        fechaFabricacion: productFromCatalog.fechaFabricacion
+          ? formatDate(productFromCatalog.fechaFabricacion)
+          : prev.fechaFabricacion,
+        fechaValidez: productFromCatalog.fechaValidez
+          ? formatDate(productFromCatalog.fechaValidez)
+          : prev.fechaValidez,
+        fechaRecepcion: productFromCatalog.fechaRecepcion
+          ? formatDate(productFromCatalog.fechaRecepcion)
+          : prev.fechaRecepcion,
+        codigobarra: codigoParaUsar || prev.codigobarra,
+        nombresucursal: productFromCatalog.nombresucursal || prev.nombresucursal,
+        multiplo: productFromCatalog.multiplo || prev.multiplo,
+      }));
+
+      setLoteEscaneadoInfo({
+        numLote: String(productFromCatalog.numLote || 'S/L').trim(),
+        fechaRecepcion: normalizarFecha(productFromCatalog.fechaRecepcion),
+      });
+
+      setProductoNoEncontrado(false);
+
+      await cargarLotesTabPT(
+        sucursalId,
+        user?.sucursalNombre || 'SUCURSAL',
+        setLotesUnicos,
+        setLoadingTabUnico,
+        codigoParaUsar
+      );
+
+      Alert.alert('✅ Producto encontrado', `ID: ${productFromCatalog.idProducto}\n${productFromCatalog.descripcion || ''}`);
+    } catch (e) {
+      console.error('❌ Error buscando por idProducto:', e);
+      Alert.alert('Error', 'No se pudo buscar el producto por ID');
+    } finally {
+      setBuscandoPorId(false);
+    }
+  };
+
+  const abrirModalLoteManual = () => {
+    setManualNumLote('');
+    setManualCantidad('');
+    setManualUbicacion('');
+    setModalLoteManualVisible(true);
+  };
+
+  const guardarLoteManual = () => {
+    const numLote = String(manualNumLote || '').trim();
+    const cantStr = String(manualCantidad || '').trim();
+
+    if (!numLote) {
+      Alert.alert('Atención', 'Ingresa el número de lote');
+      return;
+    }
+    if (!cantStr) {
+      Alert.alert('Atención', 'Ingresa la cantidad');
+      return;
+    }
+
+    const hoy = new Date().toISOString().split('T')[0];
+    const fechaRecepcionDefault = product.fechaRecepcion || null;
+    const fechaValidezDefault = product.fechaValidez || null;
+    const fechaFabricacionDefault = product.fechaFabricacion || null;
+
+    const key = `MANUAL__${numLote.toUpperCase()}__${sucursalUsuario}__${ALMACEN_PRODUCTO_TERMINADO}`;
+
+    const nuevoLote = {
+      key,
+      groupKey: key,
+      idproducto: product.idProducto,
+      numeroLote: numLote,
+      fechaRecepcion: fechaRecepcionDefault,
+      fechaValidez: fechaValidezDefault,
+      fechaFabricacion: fechaFabricacionDefault,
+      cantidadExistencial: 0,
+      idsucursal: String(sucursalUsuario),
+      idalmacen: ALMACEN_PRODUCTO_TERMINADO,
+      nombresucursal: user?.sucursalNombre || 'SUCURSAL',
+      cantInput: cantStr,
+      ubicacionInput: manualUbicacion || '',
+      ubicacionAgrupada: '-',
+      isModified: true,
+      esDelScanner: false,
+      esManual: true,
+      autorOriginal: null,
+      subLotes: [],
+      subLotesOcultos: [],
+      cantidadRegistrada: 0,
+      ubicacionesRegistradas: [],
+      totalRegistrado: 0,
+      tieneRegistroPropio: false,
+      conteosPorLote: { 1: 0, 2: 0, 3: 0 },
+    };
+
+    setLotesUnicos((prev) => [...prev, nuevoLote]);
+    setLotes((prev) => [...prev, nuevoLote]);
+
+    if (esSucursalConTabs) {
+      if (tabActivo === 'ORVIT') {
+        setLotesOrvit((prev) => [...prev, nuevoLote]);
+      } else {
+        setLotesQfAlmacen((prev) => [...prev, nuevoLote]);
+      }
+    }
+
+    setModalLoteManualVisible(false);
+    Alert.alert('✅ Lote agregado', `Lote ${numLote} agregado. Presiona Guardar para registrarlo.`);
   };
 
   const abrirModalEditar = (lote) => {
@@ -824,11 +1071,11 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         const cantInputStr = String(lote.cantInput ?? '').trim();
         const tieneCantidad = cantInputStr !== '';
 
-        if (modoEditarReal && !tieneCantidad && !lote.tieneRegistroPropio) {
+        if (modoEditarReal && !tieneCantidad && !lote.tieneRegistroPropio && !lote.esManual) {
           continue;
         }
 
-        if (modoEditarReal) {
+        if (modoEditarReal && !lote.esManual) {
           const idsDelUsuarioMismoConteo = (lote.subLotes || [])
             .filter((sub) => {
               const conteoSub = Number(sub.conteo || 1);
@@ -860,21 +1107,29 @@ export default function EditProductScreen({ route, navigation: navigationProp })
 
         const ubicacionLote = lote.ubicacionInput && lote.ubicacionInput.trim() !== '' ? lote.ubicacionInput.trim() : '-';
 
+        // 👇 FECHAS NORMALIZADAS (null o ISO, nunca "")
+    const fechaRecepcionLote = fechaParaApi(
+  lote.fechaRecepcion || product.fechaRecepcion || null
+);
+        const fechaValidezLote = fechaParaApi(lote.fechaValidez || product.fechaValidez);
+        const fechaFabricacionLote = fechaParaApi(lote.fechaFabricacion || product.fechaFabricacion);
+
         const payload = {
-          codigobarra: product.codigobarra,
-          descripcion: product.descripcion,
-          numLote: lote.numeroLote,
-          cantExistencial: lote.cantidadExistencial,
-          fechaFabricacion: lote.fechaFabricacion || product.fechaFabricacion || '',
-          fechaValidez: lote.fechaValidez || product.fechaValidez || '',
-          fechaRecepcion: lote.fechaRecepcion || product.fechaRecepcion || '',
-          idProducto: product.idProducto,
-          nombresucursal: lote.nombresucursal || product.nombresucursal,
-          idsucursal: sucursalDelTab,
-          idsucursal_destino: sucursalDelTab,
-          sucursal_destino: nombreSucursalDestino,
+          codigobarra: product.codigobarra || '',
+          descripcion: product.descripcion || '',
+          producto: product.descripcion || '',
+          numLote: lote.numeroLote || 'S/L',
+          cantExistencial: Number(lote.cantidadExistencial) || 0,
+          fechaFabricacion: fechaFabricacionLote,
+          fechaValidez: fechaValidezLote,
+          fechaRecepcion: fechaRecepcionLote,
+          idProducto: product.idProducto || null,
+          nombresucursal: lote.nombresucursal || product.nombresucursal || '',
+          idsucursal: sucursalDelTab || 0,
+          idsucursal_destino: sucursalDelTab || 0,
+          sucursal_destino: nombreSucursalDestino || '',
           ubicacion: ubicacionLote,
-          cant_Nueva: cantNuevaFinal,
+          cant_Nueva: Number(cantNuevaFinal) || 0,
           idtipoalmacen: lote.idalmacen ?? null,
         };
 
@@ -885,6 +1140,66 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           if (!mensaje.includes('Ya existe el código de barras')) {
             exitoTotal = false;
             errores.push(`Lote ${lote.numeroLote}: ${mensaje}`);
+          }
+        }
+
+        if (esInventarioPT && Array.isArray(lote.subLotesOcultos) && lote.subLotesOcultos.length > 0) {
+          for (const oculto of lote.subLotesOcultos) {
+            if (modoEditarReal && oculto.idTomaInventario) {
+              try { await eliminarTomaInventario(oculto.idTomaInventario); } catch (errDel) {}
+            }
+
+            const fechaRecepcionOculto = fechaParaApi(
+              oculto.fechaRecepcion ||
+                lote.fechaRecepcion ||
+                product.fechaRecepcion ||
+                new Date().toISOString().split('T')[0]
+            );
+            const fechaValidezOculto = fechaParaApi(
+              oculto.fechaValidez || product.fechaValidez
+            );
+            const fechaFabricacionOculto = fechaParaApi(
+              oculto.fechaFabricacion || product.fechaFabricacion
+            );
+
+            const payloadOculto = {
+              codigobarra: product.codigobarra || '',
+              descripcion: product.descripcion || '',
+              producto: product.descripcion || '',
+              numLote: oculto.numeroLote || lote.numeroLote || 'S/L',
+              cantExistencial:
+                Number(oculto.cantidadExistencial ?? lote.cantidadExistencial) || 0,
+              fechaFabricacion: fechaFabricacionOculto,
+              fechaValidez: fechaValidezOculto,
+              fechaRecepcion: fechaRecepcionOculto,
+              idProducto: product.idProducto || null,
+              nombresucursal:
+                oculto.nombresucursal ||
+                lote.nombresucursal ||
+                product.nombresucursal ||
+                '',
+              idsucursal: sucursalDelTab || 0,
+              idsucursal_destino: sucursalDelTab || 0,
+              sucursal_destino: nombreSucursalDestino || '',
+              ubicacion: '-',
+              cant_Nueva: 0,
+              idtipoalmacen: oculto.idalmacen ?? lote.idalmacen ?? null,
+            };
+
+            const resOculto = await insertTomaInventario(
+              payloadOculto,
+              user,
+              idAperturaParaEnviar,
+              conteoActual
+            );
+
+            if (!(resOculto?.Success === 1 || resOculto?.success === true)) {
+              const mensaje = resOculto?.Message || resOculto?.message || 'Error';
+              if (!mensaje.includes('Ya existe el código de barras')) {
+                exitoTotal = false;
+                errores.push(`Lote oculto ${oculto.numeroLote || lote.numeroLote}: ${mensaje}`);
+              }
+            }
           }
         }
       }
@@ -1001,6 +1316,31 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         <Text style={styles.badgeText}>📷 Código: {product.codigobarra} · 🔁 Conteo {conteoActual}</Text>
       </View>
 
+      {productoNoEncontrado && (
+        <View style={styles.card}>
+          <Text style={styles.label}>🔎 Producto no encontrado por código de barras</Text>
+          <Text style={{ fontSize: 12, color: '#7f8c8d', marginBottom: 8 }}>
+            Ingresa el ID de producto para buscar en la misma API (solo PT):
+          </Text>
+          <TextInput
+            style={styles.input}
+            value={idProductoManual}
+            onChangeText={setIdProductoManual}
+            placeholder="ID Producto"
+            keyboardType="numeric"
+          />
+          <TouchableOpacity
+            style={[styles.button, { backgroundColor: '#3498db', marginTop: 10 }]}
+            onPress={reintentarConIdProducto}
+            disabled={buscandoPorId}
+          >
+            <Text style={styles.buttonText}>
+              {buscandoPorId ? 'Buscando...' : '🔍 Buscar por ID Producto'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       <View style={styles.card}>
         <Text style={styles.label}>🆔 ID Producto</Text>
         <TextInput style={[styles.input, styles.disabledInput]} value={product.idProducto} editable={false} />
@@ -1041,6 +1381,15 @@ export default function EditProductScreen({ route, navigation: navigationProp })
               <Text style={{ fontSize: 12, fontWeight: 'bold', color: tabActivo === 'QF_ALMACEN' ? '#fff' : '#7f8c8d' }}>🏬 QF ALMACEN ({lotesQfAlmacen.length})</Text>
             </TouchableOpacity>
           </View>
+        )}
+
+        {esInventarioPT && (
+          <TouchableOpacity
+            style={[styles.button, { backgroundColor: '#8e44ad', marginBottom: 12 }]}
+            onPress={abrirModalLoteManual}
+          >
+            <Text style={styles.buttonText}>➕ Agregar lote manual</Text>
+          </TouchableOpacity>
         )}
 
         <View style={styles.filterContainer}>
@@ -1095,6 +1444,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
                   styles.tableRow,
                   index % 2 === 1 && styles.tableRowAlt,
                   esElLoteEscaneado && styles.tableRowHighlight,
+                  lote.esManual && { backgroundColor: '#f3e8ff' },
                 ]}
                 onPress={() => abrirModalEditar(lote)}
                 activeOpacity={0.7}
@@ -1103,6 +1453,11 @@ export default function EditProductScreen({ route, navigation: navigationProp })
                   <Text style={[styles.loteText, esElLoteEscaneado && { color: '#155724' }]}>
                     {lote.numeroLote}
                   </Text>
+                  {lote.esManual && (
+                    <Text style={{ fontSize: 9, color: '#8e44ad', fontWeight: 'bold' }}>
+                      MANUAL
+                    </Text>
+                  )}
                   {formatFechaValidez(lote.fechaValidez) ? (
                     <Text style={styles.vencimientoText}>📅 {formatFechaValidez(lote.fechaValidez)}</Text>
                   ) : null}
@@ -1205,6 +1560,50 @@ export default function EditProductScreen({ route, navigation: navigationProp })
               </TouchableOpacity>
               <TouchableOpacity style={[styles.button, { backgroundColor: '#27ae60', flex: 1 }]} onPress={guardarModalEditar}>
                 <Text style={styles.buttonText}>Aceptar</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* 👇 Modal lote manual: solo 3 campos */}
+      <Modal visible={modalLoteManualVisible} transparent={true} animationType="fade" onRequestClose={() => setModalLoteManualVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>➕ Agregar Lote Manual</Text>
+
+            <Text style={styles.label}>Número de Lote *</Text>
+            <TextInput
+              style={styles.modalInput}
+              value={manualNumLote}
+              onChangeText={setManualNumLote}
+              placeholder="Ej: 2510070"
+              autoFocus
+            />
+
+            <Text style={styles.label}>Cantidad * (Ej: 1F4 o 10)</Text>
+            <TextInput
+              style={styles.modalInput}
+              value={manualCantidad}
+              onChangeText={(text) => setManualCantidad(text.toUpperCase())}
+              placeholder="0"
+              keyboardType="default"
+            />
+
+            <Text style={styles.label}>Ubicación</Text>
+            <TextInput
+              style={styles.modalInput}
+              value={manualUbicacion}
+              onChangeText={setManualUbicacion}
+              placeholder="-"
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 20 }}>
+              <TouchableOpacity style={[styles.button, { backgroundColor: '#95a5a6', flex: 1 }]} onPress={() => setModalLoteManualVisible(false)}>
+                <Text style={styles.buttonText}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.button, { backgroundColor: '#27ae60', flex: 1 }]} onPress={guardarLoteManual}>
+                <Text style={styles.buttonText}>Agregar</Text>
               </TouchableOpacity>
             </View>
           </View>

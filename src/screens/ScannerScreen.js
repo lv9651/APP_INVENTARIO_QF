@@ -39,7 +39,10 @@ export default function ScannerScreen({
     const userBranchName = user?.sucursalNombre || '';
 
     if (userBranchId === SUCURSAL_QF_ALMACEN || userBranchId === SUCURSAL_ALMACEN_ORVIT) {
-      if (productOrigenId === SUCURSAL_QF_CENTRAL || (productOrigenNombre && productOrigenNombre.toLowerCase().includes('qf central'))) {
+      if (
+        productOrigenId === SUCURSAL_QF_CENTRAL ||
+        (productOrigenNombre && productOrigenNombre.toLowerCase().includes('qf central'))
+      ) {
         return { idsucursal_destino: SUCURSAL_ALMACEN_ORVIT, sucursal_destino: 'ALMACEN ORVIT' };
       } else {
         return { idsucursal_destino: productOrigenId, sucursal_destino: productOrigenNombre };
@@ -57,14 +60,21 @@ export default function ScannerScreen({
       if (sucursalInv && sucursalUser && sucursalUser !== sucursalInv) {
         setInventarioActivo(false);
 
-        const esAdmin = user?.role === 'ADMINISTRADOR' || user?.role?.toUpperCase().includes('ADMIN');
+        const esAdmin =
+          user?.role === 'ADMINISTRADOR' || user?.role?.toUpperCase().includes('ADMIN');
 
         Alert.alert(
           '⛔ Sucursal Incorrecta',
           `Estás intentando escanear en un inventario de otra sucursal.\n\n` +
-          `🏢 Tu sucursal: ${user?.sucursalNombre || sucursalUser}\n` +
-          `🏬 Sucursal del inventario: ${inventarioActivoParam?.nombre_sucursal_inventario || sucursalInv}\n\n` +
-          `${esAdmin ? 'Como Administrador, puedes ver este inventario, pero para escanear debes cambiar de sucursal.' : 'Debes iniciar sesión con la sucursal correcta para escanear.'}`,
+            `🏢 Tu sucursal: ${user?.sucursalNombre || sucursalUser}\n` +
+            `🏬 Sucursal del inventario: ${
+              inventarioActivoParam?.nombre_sucursal_inventario || sucursalInv
+            }\n\n` +
+            `${
+              esAdmin
+                ? 'Como Administrador, puedes ver este inventario, pero para escanear debes cambiar de sucursal.'
+                : 'Debes iniciar sesión con la sucursal correcta para escanear.'
+            }`,
           [{ text: 'OK', onPress: onClose }]
         );
         return;
@@ -75,7 +85,9 @@ export default function ScannerScreen({
         const validacion = await validarPuedeEscanear(idSucursal);
         if (!validacion.permitido) {
           setInventarioActivo(false);
-          Alert.alert('⛔ Inventario no disponible', validacion.mensaje, [{ text: 'OK', onPress: onClose }]);
+          Alert.alert('⛔ Inventario no disponible', validacion.mensaje, [
+            { text: 'OK', onPress: onClose },
+          ]);
         }
       } catch (error) {
         console.error('Error al verificar estado:', error);
@@ -111,12 +123,17 @@ export default function ScannerScreen({
     const sucursalInv = String(inventarioActivoParam?.idsucursal_inventario || '').trim();
 
     if (sucursalInv && sucursalUser && sucursalUser !== sucursalInv) {
-      Alert.alert('⛔ Acción bloqueada', 'No puedes escanear productos porque no estás logueado en la sucursal de este inventario.');
+      Alert.alert(
+        '⛔ Acción bloqueada',
+        'No puedes escanear productos porque no estás logueado en la sucursal de este inventario.'
+      );
       return;
     }
 
     if (!inventarioActivo) {
-      Alert.alert('⛔ Inventario no disponible', 'El inventario no está activo para escanear.', [{ text: 'OK', onPress: onClose }]);
+      Alert.alert('⛔ Inventario no disponible', 'El inventario no está activo para escanear.', [
+        { text: 'OK', onPress: onClose },
+      ]);
       return;
     }
 
@@ -156,8 +173,46 @@ export default function ScannerScreen({
         productFromCatalog = res;
       }
 
-      if (!productFromCatalog || (!productFromCatalog.codigobarra && !productFromCatalog.codigoBarras)) {
-        Alert.alert('❌ Producto no encontrado', `El código ${barcode} no está registrado en el catálogo.`);
+      // 👇 NUEVO: si es PT y no se encontró el producto por código de barras,
+      //    navegamos igual a EditProduct con productoData vacío para que el usuario
+      //    pueda ingresar el ID de producto.
+      if (
+        esPT &&
+        (!productFromCatalog ||
+          (!productFromCatalog.codigobarra && !productFromCatalog.codigoBarras))
+      ) {
+        onClose();
+
+        const conteoParaEditar = Number(
+          inventarioActivoParam?.conteo_actual ?? conteoActual ?? 1
+        );
+
+        navigation.navigate('EditProduct', {
+          barcode: barcode,
+          isNew: true,
+          user: user,
+          esObligatorio: true,
+          fromScanner: true,
+          idaperturainventario: idaperturainventario,
+          idtipoalmacen: inventarioActivoParam?.idtipoalmacen || null,
+          inventarioActivo: inventarioActivoParam,
+          conteoActual: conteoParaEditar,
+          productoData: {
+            codigobarra: barcode,
+            // sin descripcion ni idProducto → EditProduct muestra el card para ingresar ID
+          },
+        });
+        return;
+      }
+
+      if (
+        !productFromCatalog ||
+        (!productFromCatalog.codigobarra && !productFromCatalog.codigoBarras)
+      ) {
+        Alert.alert(
+          '❌ Producto no encontrado',
+          `El código ${barcode} no está registrado en el catálogo.`
+        );
         setScanned(false);
         setLoading(false);
         return;
@@ -185,8 +240,9 @@ export default function ScannerScreen({
           if (lotesFiltrados.length === 0) {
             Alert.alert(
               '⛔ Producto de otro almacén',
-              `El producto ${barcode} no tiene lotes en el/los almacén(es): ${almacenesDelInventario.join(', ')}.\n\n` +
-              `Solo puedes escanear productos del almacén(es) del inventario activo.`
+              `El producto ${barcode} no tiene lotes en el/los almacén(es): ${almacenesDelInventario.join(
+                ', '
+              )}.\n\n` + `Solo puedes escanear productos del almacén(es) del inventario activo.`
             );
             setScanned(false);
             setLoading(false);
@@ -205,7 +261,9 @@ export default function ScannerScreen({
             if (idAlmacenProducto && !almacenesDelInventario.includes(idAlmacenProducto)) {
               Alert.alert(
                 '⛔ Producto de otro almacén',
-                `El producto ${barcode} pertenece al almacén ${idAlmacenProducto}, pero el inventario activo solo permite: ${almacenesDelInventario.join(', ')}.`
+                `El producto ${barcode} pertenece al almacén ${idAlmacenProducto}, pero el inventario activo solo permite: ${almacenesDelInventario.join(
+                  ', '
+                )}.`
               );
               setScanned(false);
               setLoading(false);
@@ -241,9 +299,8 @@ export default function ScannerScreen({
           ...productFromCatalog,
           idsucursal_destino: destino.idsucursal_destino,
           sucursal_destino: destino.sucursal_destino,
-        }
+        },
       });
-
     } catch (error) {
       console.error('❌ Error:', error);
       Alert.alert('Error', 'Error al procesar el producto');
@@ -259,7 +316,9 @@ export default function ScannerScreen({
         style={styles.camera}
         facing="back"
         onBarcodeScanned={handleScan}
-        barcodeScannerSettings={{ barcodeTypes: ["qr", "ean13", "ean8", "code128", "code39"] }}
+        barcodeScannerSettings={{
+          barcodeTypes: ['qr', 'ean13', 'ean8', 'code128', 'code39'],
+        }}
       />
       <View style={styles.overlay}>
         <View style={styles.scanArea} />
@@ -280,15 +339,53 @@ export default function ScannerScreen({
 const styles = StyleSheet.create({
   container: { flex: 1 },
   camera: { flex: 1 },
-  overlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', paddingBottom: 50 },
-  scanArea: { width: 280, height: 280, borderWidth: 2, borderColor: '#4CAF50', borderRadius: 10, backgroundColor: 'transparent' },
-  scanText: { color: '#fff', fontSize: 16, marginTop: 20, backgroundColor: 'rgba(0,0,0,0.7)', paddingHorizontal: 15, paddingVertical: 5, borderRadius: 20 },
-  closeButton: { backgroundColor: 'rgba(0,0,0,0.7)', padding: 15, borderRadius: 10, marginTop: 30 },
+  overlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingBottom: 50,
+  },
+  scanArea: {
+    width: 280,
+    height: 280,
+    borderWidth: 2,
+    borderColor: '#4CAF50',
+    borderRadius: 10,
+    backgroundColor: 'transparent',
+  },
+  scanText: {
+    color: '#fff',
+    fontSize: 16,
+    marginTop: 20,
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    paddingHorizontal: 15,
+    paddingVertical: 5,
+    borderRadius: 20,
+  },
+  closeButton: {
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    padding: 15,
+    borderRadius: 10,
+    marginTop: 30,
+  },
   closeText: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
   button: { backgroundColor: '#3498db', padding: 15, borderRadius: 10, margin: 10 },
   buttonCancel: { backgroundColor: '#e74c3c', padding: 15, borderRadius: 10, margin: 10 },
   buttonText: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
   text: { fontSize: 18, textAlign: 'center', marginTop: 50 },
-  loadingOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center' },
-  loadingText: { color: '#fff', fontSize: 18 }
+  loadingOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  loadingText: { color: '#fff', fontSize: 18 },
 });
