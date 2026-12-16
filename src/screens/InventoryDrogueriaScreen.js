@@ -148,6 +148,13 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
         return;
       }
 
+      let conteoVigente = Number(
+        inventarioActivoState?.conteo_actual ??
+        route.params?.inventarioActivo?.conteo_actual ??
+        conteoActual ??
+        1
+      );
+
       // Sincronizar estado y tipo real desde la BD
       try {
         const estadoRes = await getInventarioEstado();
@@ -159,7 +166,10 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
             console.log('🔄 [DROGUERIA] Sincronizado con BD - Tipo:', invActual.tipo, 'Estado:', invActual.estado, 'Conteo:', invActual.conteo_actual);
             if (invActual.tipo) setTipoInventario(invActual.tipo);
             if (invActual.estado) setInventarioEstado(invActual.estado);
-            if (invActual.conteo_actual) setConteoActual(Number(invActual.conteo_actual));
+            if (invActual.conteo_actual) {
+              conteoVigente = Number(invActual.conteo_actual);
+              setConteoActual(conteoVigente);
+            }
             setInventarioActivoState(prev => ({
               ...(prev || {}),
               ...invActual
@@ -181,8 +191,10 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
         productos = (todos || []).filter(prod => String(prod.idaperturainventario) === String(idaperturainventario));
       }
 
+      // Conteo 1 muestra todos los productos; Conteo 2 y 3 solo productos/lotes con diferencial de stock
+      const soloConDiferencia = conteoVigente >= 2;
       setRawItems(productos || []);
-      setGroupedItems(agruparProductosVistaDrogueria(productos || [], { soloConDiferencia: true }));
+      setGroupedItems(agruparProductosVistaDrogueria(productos || [], { soloConDiferencia }));
     } catch (error) {
       console.error('❌ Error cargando productos en Droguería:', error);
     } finally {
@@ -521,7 +533,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
       `¿Está seguro de FINALIZAR el inventario de Droguería?\n\n` +
       `📋 Tipo: ${tipoActual === 'TOTAL' ? 'GENERAL' : 'CICLICO'}\n` +
       `🔁 Conteo actual: ${conteoSync}\n` +
-      `📦 Productos con diferencia: ${groupedItems.length}\n` +
+      `${conteoSync >= 2 ? '📦 Productos con diferencia' : '📦 Productos registrados'}: ${groupedItems.length}\n` +
       `📊 Unidades mostradas: ${totalUnits}\n\n` +
       `⚠️ Después de finalizar, NO se podrán agregar más productos (el administrador podrá reabrirlo hasta el conteo 3).`,
       [
@@ -730,9 +742,11 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
         productosFrescos = (misProductos || []).filter(prod => String(prod.idaperturainventario) === String(idaperturainventario));
       }
 
+      const conteoFinal = Number(inventarioActivoState?.conteo_actual ?? conteoActual ?? 1);
+
       // Sincronizar el estado en memoria con los datos más recientes
       setRawItems(productosFrescos || []);
-      setGroupedItems(agruparProductosVistaDrogueria(productosFrescos || [], { soloConDiferencia: true }));
+      setGroupedItems(agruparProductosVistaDrogueria(productosFrescos || [], { soloConDiferencia: conteoFinal >= 2 }));
 
       if (!productosFrescos || productosFrescos.length === 0) {
         Alert.alert('Error', 'No hay productos para exportar en este modo de vista.');
@@ -753,8 +767,6 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
       const ubiFinal = idUbicacion !== null && idUbicacion !== undefined 
         ? Number(idUbicacion) 
         : (inventarioActivoState?.idubicacion ? Number(inventarioActivoState.idubicacion) : null);
-
-      const conteoFinal = Number(inventarioActivoState?.conteo_actual ?? conteoActual ?? 1);
 
       const payload = {
         fechaInicioInventario: fechaInicioInventario,
@@ -1218,7 +1230,7 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
         }}
         ListEmptyComponent={
           <View style={styles.emptyContainer}>
-            {rawItems.length > 0 ? (
+            {conteoActual >= 2 && rawItems.length > 0 ? (
               <>
                 <Text style={styles.emptyTitle}>✅ Sin diferencias pendientes</Text>
                 <Text style={styles.emptyText}>
