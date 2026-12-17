@@ -417,14 +417,16 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     setLoadingFn(true);
     try {
       const codigoActual = codigoOverride || product.codigobarra || barcode;
-      const res = await obtenerLotesProductoGeneral(codigoActual, 0, idsucursal);
+     const res = await obtenerLotesProductoGeneral(codigoActual, 0, idsucursal);
 
-      if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
-        const agrupados = agruparLotesGeneral(res.data, idsucursal, nombreSucursal, true);
-        setLotesFn(agrupados);
-      } else {
-        setLotesFn([]);
-      }
+if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
+  // 👇 FIX: filtrar por idsucursal
+  const lotesFiltrados = res.data.filter(
+    (l) => String(l.idsucursal) === String(idsucursal)
+  );
+  const agrupados = agruparLotesGeneral(lotesFiltrados, idsucursal, nombreSucursal, true);
+  setLotesFn(agrupados);
+}
     } catch (e) {
       console.error(`Error cargando lotes PT de ${nombreSucursal}:`, e);
       setLotesFn([]);
@@ -436,15 +438,16 @@ export default function EditProductScreen({ route, navigation: navigationProp })
   const cargarLotesTab = async (idsucursal, nombreSucursal, setLotesFn, setLoadingFn) => {
     setLoadingFn(true);
     try {
-      const res = await obtenerLotesGeneral(
-        barcode,
-        idsucursal,
-        idtipoalmacen || inventarioActivo?.idtipoalmacen
-      );
-      if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
-        const agrupados = agruparLotesGeneral(res.data, idsucursal, nombreSucursal, false);
-        setLotesFn(agrupados);
-      } else {
+   const res = await obtenerLotesGeneral(barcode, idsucursal, idtipoalmacen || inventarioActivo?.idtipoalmacen);
+
+if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
+  // 👇 FIX: filtrar por idsucursal
+  const lotesFiltrados = res.data.filter(
+    (l) => String(l.idsucursal) === String(idsucursal)
+  );
+  const agrupados = agruparLotesGeneral(lotesFiltrados, idsucursal, nombreSucursal, false);
+  setLotesFn(agrupados);
+} else {
         setLotesFn([]);
       }
     } catch (e) {
@@ -815,10 +818,17 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         let yaExiste = false;
         try {
           const todosLosRegistros = await getTomaInventario(null);
-          const registrosProducto = (todosLosRegistros || []).filter((r) => {
-            const codReg = String(pick(r, 'CodigoBarra', 'codigoBarra', 'codigobarra') || '').trim();
-            return codReg === String(codigoBarraFinal).trim();
-          });
+       const registrosProducto = (todosLosRegistros || []).filter((r) => {
+  const codReg = String(pick(r, 'CodigoBarra', 'codigoBarra', 'codigobarra') || '').trim();
+  const codBuscar = String(codigoBarra || '').trim();
+  if (codReg !== codBuscar) return false;
+
+  // 👇 FIX: filtrar por idsucursal
+  const idSuc = String(
+    pick(r, 'idsucursal_destino', 'idsucursal', 'id_sucursal_origen', 'idsucursal_logueado') || ''
+  ).trim();
+  return !idSuc || idSuc === String(idsucursal);
+});
           yaExiste = registrosProducto.length > 0;
         } catch (err) {}
 

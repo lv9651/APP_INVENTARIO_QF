@@ -21,30 +21,53 @@ const ID_ALMACEN_LAB_CENTRAL = '100';
 const ID_ALMACEN_PRODUCTO_TERMINADO = '131';
 const ID_ALMACEN_MATERIA_PRIMA = '101';
 const ID_ALMACEN_ENVASES = '102';
+const ID_ALMACEN_ECONOMATO = '168';
 
-const SUCURSALES_EXCLUIDAS_REAPERTURA = ['66', '67', '22']; // QF Droguería, ORVIT, QF Almacén
+// 👇 Solo QF Droguería (66) se excluye
+const SUCURSALES_EXCLUIDAS_REAPERTURA = ['66'];
+
+const SUCURSAL_ORVIT = '67';
+const SUCURSAL_QF_ALMACEN = '22';
 
 const esAlmacenPT = (idAlm) => String(idAlm) === String(ID_ALMACEN_PRODUCTO_TERMINADO);
+
 const esAlmacenMPoEnvase = (idAlm) =>
-  String(idAlm) === ID_ALMACEN_MATERIA_PRIMA || String(idAlm) === ID_ALMACEN_ENVASES;
+  String(idAlm) === ID_ALMACEN_MATERIA_PRIMA ||
+  String(idAlm) === ID_ALMACEN_ENVASES ||
+  String(idAlm) === ID_ALMACEN_ECONOMATO;
+
+const esSucursalOrvitOrQfAlmacen = (idSuc) =>
+  String(idSuc) === SUCURSAL_ORVIT || String(idSuc) === SUCURSAL_QF_ALMACEN;
 
 const debePasarAConteo = ({ idAlmacen, idSucursal, conteoActual, diferencia, valorizadoTotal }) => {
+  // 👇 Solo QF Droguería (66) se excluye
   if (SUCURSALES_EXCLUIDAS_REAPERTURA.includes(String(idSucursal))) return false;
 
-  const valorizado = Number(valorizadoTotal) || 0;
+  const dif = Math.abs(Number(diferencia) || 0);
+  const valorizado = Math.abs(Number(valorizadoTotal) || 0);
 
+  // 👇 PT (131): cantidad >= 1
   if (esAlmacenPT(idAlmacen)) {
-    return Math.abs(Number(diferencia) || 0) >= 1;
+    return dif >= 1;
   }
 
+  // 👇 MP (101), Envases (102), Economato (168): valorizado
+  //    - Conteo 1 → 2: valorizado >= 50
+  //    - Conteo 2 → 3: valorizado >= 300
   if (esAlmacenMPoEnvase(idAlmacen)) {
-    if (conteoActual === 1) return valorizado > 10;
-    if (conteoActual === 2) return valorizado > 100;
+    if (conteoActual === 1) return valorizado >= 50;
+    if (conteoActual === 2) return valorizado >= 300;
     return false;
   }
 
-  if (conteoActual === 1) return valorizado > 10;
-  if (conteoActual === 2) return valorizado > 100;
+  // 👇 ORVIT (67) y QF Almacén (22): misma lógica que PT → cantidad >= 1
+  if (esSucursalOrvitOrQfAlmacen(idSucursal)) {
+    return dif >= 1;
+  }
+
+  // 👇 Otros almacenes (fallback): cantidad >= 1
+  if (conteoActual === 1) return dif >= 1;
+  if (conteoActual === 2) return dif >= 1;
   return false;
 };
 
@@ -593,7 +616,7 @@ export default function InventoryScreen({ navigation, route }) {
     if (SUCURSALES_EXCLUIDAS_REAPERTURA.includes(String(idSucursalInventario))) {
       return Alert.alert(
         '⛔ No aplica',
-        'Esta reapertura no aplica para QF Droguería, ORVIT ni QF Almacén.'
+        'Esta reapertura no aplica para QF Droguería.'
       );
     }
 
