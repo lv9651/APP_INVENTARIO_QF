@@ -191,10 +191,16 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
         productos = (todos || []).filter(prod => String(prod.idaperturainventario) === String(idaperturainventario));
       }
 
-      // Conteo 1 muestra todos los productos; Conteo 2 y 3 solo productos/lotes con diferencial de stock
+      // Conteo 1 muestra todos los productos; Conteo 2 y 3 muestra los que tienen diferencia
+      // o los escaneados/corregidos durante el conteo actual
       const soloConDiferencia = conteoVigente >= 2;
       setRawItems(productos || []);
-      setGroupedItems(agruparProductosVistaDrogueria(productos || [], { soloConDiferencia }));
+      setGroupedItems(
+        agruparProductosVistaDrogueria(productos || [], {
+          soloConDiferencia,
+          conteoActual: conteoVigente,
+        })
+      );
     } catch (error) {
       console.error('❌ Error cargando productos en Droguería:', error);
     } finally {
@@ -746,7 +752,12 @@ export default function InventoryDrogueriaScreen({ navigation, route }) {
 
       // Sincronizar el estado en memoria con los datos más recientes
       setRawItems(productosFrescos || []);
-      setGroupedItems(agruparProductosVistaDrogueria(productosFrescos || [], { soloConDiferencia: conteoFinal >= 2 }));
+      setGroupedItems(
+        agruparProductosVistaDrogueria(productosFrescos || [], {
+          soloConDiferencia: conteoFinal >= 2,
+          conteoActual: conteoFinal,
+        })
+      );
 
       if (!productosFrescos || productosFrescos.length === 0) {
         Alert.alert('Error', 'No hay productos para exportar en este modo de vista.');

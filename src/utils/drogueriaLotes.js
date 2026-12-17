@@ -321,13 +321,15 @@ export const consolidarLotesDrogueria = (
 
 /**
  * Agrupa los lotes ya consolidados en tarjetas por producto para la lista de Droguería.
- * Si soloConDiferencia = true, incluye únicamente los productos que tengan al menos un lote
- * con diferencial de stock (stockFisico !== stockSistema), mostrando en la tarjeta esos lotes
- * con diferencia (al entrar a Editar siempre se muestran todos los lotes del producto).
+ * - Conteo 1 (soloConDiferencia = false): incluye todos los productos y todos sus lotes.
+ * - Conteo 2 y 3 (soloConDiferencia = true): incluye los lotes que aún tienen diferencial de stock
+ *   O que fueron registrados/corregidos en el conteoActual vigente (de modo que los productos nuevos
+ *   o corregidos a diferencia 0 siguen visibles durante ese conteo y se ocultan al pasar al siguiente).
+ *   Al entrar a Editar siempre se muestran todos los lotes del producto.
  */
 export const agruparProductosVistaDrogueria = (
   rawList,
-  { soloConDiferencia = true } = {}
+  { soloConDiferencia = true, conteoActual = 1 } = {}
 ) => {
   const lotesConsolidados = consolidarLotesDrogueria(rawList, {
     incluirProductoEnClave: true,
@@ -335,6 +337,7 @@ export const agruparProductosVistaDrogueria = (
 
   if (lotesConsolidados.length === 0) return [];
 
+  const conteoActualNum = Math.min(Math.max(Number(conteoActual) || 1, 1), 3);
   const mapa = {};
 
   lotesConsolidados.forEach((lote) => {
@@ -385,7 +388,12 @@ export const agruparProductosVistaDrogueria = (
       mapa[key].tieneAlgunLoteConDiferencia = true;
     }
 
-    if (!soloConDiferencia || lote.tieneDiferencia) {
+    const mostrarLote =
+      !soloConDiferencia ||
+      lote.tieneDiferencia ||
+      Boolean(lote.tieneConteo[conteoActualNum]);
+
+    if (mostrarLote) {
       mapa[key].lotes.push(loteResumen);
       mapa[key].totalUnidades += lote.stockFisico;
     }
@@ -393,7 +401,7 @@ export const agruparProductosVistaDrogueria = (
 
   const productos = Object.values(mapa);
   if (soloConDiferencia) {
-    return productos.filter((p) => p.tieneAlgunLoteConDiferencia && p.lotes.length > 0);
+    return productos.filter((p) => p.lotes.length > 0);
   }
   return productos;
 };

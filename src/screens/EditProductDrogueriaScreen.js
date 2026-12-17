@@ -339,9 +339,20 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
     );
   };
 
-  // Filtrar lotes según el filtro seleccionado
-  // Incluye en CON_CANTIDAD también los lotes que tuvieron conteo físico > 0 en algún conteo
+  const conteoActualNum = Math.min(Math.max(Number(conteoActual) || 1, 1), 3);
+  const aplicarReglaReconteo = !(fromScanner || isNew) && conteoActualNum >= 2;
+
+  // Filtrar lotes según el conteo vigente y el filtro de pestaña seleccionado:
+  // - Conteo 1 o nuevo escaneo: muestra todos según pestaña (Con cantidad / Sin Cantidad / Todos).
+  // - Conteo 2 y 3 (edición): aplica la misma regla del listado principal — solo lotes con diferencia
+  //   pendiente o que fueron registrados/corregidos en el conteo actual.
   const lotesFiltrados = lotes.filter(lote => {
+    if (aplicarReglaReconteo) {
+      const mostrarEnReconteo =
+        Boolean(lote.tieneDiferencia) || Boolean(lote.tieneConteo?.[conteoActualNum]);
+      if (!mostrarEnReconteo) return false;
+    }
+
     const cantExistencial = parseFloat(lote.cantidadExistencial) || 0;
     const tuvoConteoPositivo =
       (parseFloat(lote.stockFisico) || 0) > 0 ||
@@ -828,11 +839,17 @@ export default function EditProductDrogueriaScreen({ route, navigation }) {
         {lotesFiltrados.length === 0 ? (
           <View style={styles.emptyTable}>
             <Text style={styles.emptyTableText}>
-              {filtroCantidad === 'CON_CANTIDAD'
-                ? 'No hay lotes con cantidad actual > 0'
-                : filtroCantidad === 'SIN_CANTIDAD'
-                  ? 'No hay lotes con cantidad actual en 0'
-                  : 'No se encontraron lotes para este producto'}
+              {aplicarReglaReconteo
+                ? (filtroCantidad === 'CON_CANTIDAD'
+                    ? `No hay lotes con diferencia o registrados en el Conteo ${conteoActualNum} con cantidad > 0`
+                    : filtroCantidad === 'SIN_CANTIDAD'
+                      ? `No hay lotes con diferencia o registrados en el Conteo ${conteoActualNum} en 0`
+                      : `No hay lotes con diferencia ni registrados en el Conteo ${conteoActualNum}`)
+                : (filtroCantidad === 'CON_CANTIDAD'
+                    ? 'No hay lotes con cantidad actual > 0'
+                    : filtroCantidad === 'SIN_CANTIDAD'
+                      ? 'No hay lotes con cantidad actual en 0'
+                      : 'No se encontraron lotes para este producto')}
             </Text>
           </View>
         ) : (
