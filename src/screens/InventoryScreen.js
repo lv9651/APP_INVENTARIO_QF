@@ -19,8 +19,35 @@ import { useFocusEffect } from '@react-navigation/native';
 const ID_SUCURSAL_CENTRAL = '18';
 const ID_ALMACEN_LAB_CENTRAL = '100';
 const ID_ALMACEN_PRODUCTO_TERMINADO = '131';
+const ID_ALMACEN_MATERIA_PRIMA = '101';
+const ID_ALMACEN_ENVASES = '102';
 
-// 👇 OVERLAY
+const SUCURSALES_EXCLUIDAS_REAPERTURA = ['66', '67', '22']; // QF Droguería, ORVIT, QF Almacén
+
+const esAlmacenPT = (idAlm) => String(idAlm) === String(ID_ALMACEN_PRODUCTO_TERMINADO);
+const esAlmacenMPoEnvase = (idAlm) =>
+  String(idAlm) === ID_ALMACEN_MATERIA_PRIMA || String(idAlm) === ID_ALMACEN_ENVASES;
+
+const debePasarAConteo = ({ idAlmacen, idSucursal, conteoActual, diferencia, valorizadoTotal }) => {
+  if (SUCURSALES_EXCLUIDAS_REAPERTURA.includes(String(idSucursal))) return false;
+
+  const valorizado = Number(valorizadoTotal) || 0;
+
+  if (esAlmacenPT(idAlmacen)) {
+    return Math.abs(Number(diferencia) || 0) >= 1;
+  }
+
+  if (esAlmacenMPoEnvase(idAlmacen)) {
+    if (conteoActual === 1) return valorizado > 10;
+    if (conteoActual === 2) return valorizado > 100;
+    return false;
+  }
+
+  if (conteoActual === 1) return valorizado > 10;
+  if (conteoActual === 2) return valorizado > 100;
+  return false;
+};
+
 function LoadingOverlay({ visible, texto, segundos, progreso }) {
   if (!visible) return null;
   const mm = String(Math.floor(segundos / 60)).padStart(2, '0');
@@ -51,7 +78,6 @@ function LoadingOverlay({ visible, texto, segundos, progreso }) {
   );
 }
 
-// 👇 HELPER: obtiene el array de almacenes del inventario activo
 function getAlmacenesDelInventario(inventarioActivo) {
   return String(inventarioActivo?.idtipoalmacen || '')
     .split(',')
@@ -106,7 +132,6 @@ export default function InventoryScreen({ navigation, route }) {
   const [viewMode, setViewMode] = useState(isAdmin ? 'todos' : 'mis');
 
   const esSucursalCentral = String(idSucursalInventario) === ID_SUCURSAL_CENTRAL;
-
   const almacenesDelInventario = getAlmacenesDelInventario(inventarioActivo);
 
   const estaHabilitado = (alm) => {
@@ -117,10 +142,46 @@ export default function InventoryScreen({ navigation, route }) {
 
   const almacenSeleccionado = almacenesSeleccionados[0] || null;
 
+  // 👇 Leer conteo desde backend al montar
   useEffect(() => {
-    const nuevoConteo = Number(inventarioActivo?.conteo_actual || 1);
+    const cargarConteoDesdeBackend = async () => {
+      try {
+        const estadoRes = await getInventarioEstado();
+        const lista = Array.isArray(estadoRes?.data)
+          ? estadoRes.data
+          : Array.isArray(estadoRes)
+          ? estadoRes
+          : [estadoRes];
+
+        const idapertura =
+          inventarioActivo?.idaperturainventario ||
+          inventarioActivo?.id ||
+          route.params?.inventarioActivo?.idaperturainventario ||
+          null;
+
+        const inv = idapertura
+          ? lista.find((i) => String(i.idaperturainventario) === String(idapertura))
+          : lista.find((i) => String(i.estado || '').toUpperCase() === 'INICIADO');
+
+        if (inv && inv.conteo_actual != null) {
+          setConteoActual(Number(inv.conteo_actual));
+        }
+      } catch (e) {
+        console.error('Error leyendo conteo del backend:', e);
+      }
+    };
+    cargarConteoDesdeBackend();
+  }, []);
+
+  // 👇 FIX: actualizar conteoActual SIEMPRE
+  useEffect(() => {
+    const nuevoConteo = Number(
+      route.params?.inventarioActivo?.conteo_actual ??
+      inventarioActivo?.conteo_actual ??
+      1
+    );
     setConteoActual(nuevoConteo);
-  }, [inventarioActivo]);
+  }, [route.params?.inventarioActivo, inventarioActivo]);
 
   useEffect(() => {
     let interval = null;
@@ -255,6 +316,33 @@ export default function InventoryScreen({ navigation, route }) {
 
       productos = filtrarPorAlmacen(productos);
 
+      // 👇 FIX: calcular conteoParaFiltrar ANTES del forEach
+      let conteoParaFiltrar = conteoActual;
+      if (conteoParaFiltrar === 1) {
+        try {
+          const estadoRes = await getInventarioEstado();
+          const lista = Array.isArray(estadoRes?.data)
+            ? estadoRes.data
+            : Array.isArray(estadoRes)
+            ? estadoRes
+            : [estadoRes];
+
+          const idapertura =
+            inventarioActivo?.idaperturainventario ||
+            inventarioActivo?.id ||
+            null;
+
+          const inv = idapertura
+            ? lista.find((i) => String(i.idaperturainventario) === String(idapertura))
+            : lista.find((i) => String(i.estado || '').toUpperCase() === 'INICIADO');
+
+          if (inv && Number(inv.conteo_actual) > 1) {
+            conteoParaFiltrar = Number(inv.conteo_actual);
+            setConteoActual(conteoParaFiltrar);
+          }
+        } catch (e) {}
+      }
+
       const gruposMap = new Map();
 
       productos.forEach((prod) => {
@@ -265,6 +353,22 @@ export default function InventoryScreen({ navigation, route }) {
         const numLote = prod.numLote || 'N/A';
         const ubicacion = prod.ubicacion || '-';
         const conteoFila = Number(prod.conteo || 1);
+
+        const precio = parseFloat(prod.precio ?? prod.Precio ?? prod.precioc ?? 0) || 0;
+        const valorizadoLote = cantNueva * precio;
+
+        const idAlmacenFila = String(
+          prod.idtipoalmacen ?? prod.idTipoAlmacen ?? prod.idalmacen ?? ''
+        ).trim();
+
+        const idSucursalFila = String(
+          prod.idsucursal_destino ??
+          prod.idsucursal ??
+          prod.id_sucursal_origen ??
+          prod.idsucursal_logueado ??
+          user?.sucursalId ??
+          ''
+        ).trim();
 
         if (!gruposMap.has(codigo)) {
           gruposMap.set(codigo, {
@@ -280,18 +384,42 @@ export default function InventoryScreen({ navigation, route }) {
             idproducto: prod.idProducto || 0,
             idaperturainventario: prod.idaperturainventario,
             cantidad_nueva: 0,
+            cantidad_nuevaConteoActual: 0,
+            diferencialPorConteo: { 1: 0, 2: 0, 3: 0 },
             cantExistencial: 0,
             lotes: [],
             ubicaciones: [],
             conteos: { 1: 0, 2: 0, 3: 0 },
             todosLosIds: [],
+            valorizadoTotal: 0,
+            idtipoalmacen: idAlmacenFila,
+            idsucursal: idSucursalFila,
+            diferencial: 0,
           });
         }
 
         const grupo = gruposMap.get(codigo);
         grupo.cantidad_nueva += cantNueva;
-        grupo.cantExistencial += parseFloat(prod.cantExistencial) || 0;
         grupo.conteos[conteoFila] = (grupo.conteos[conteoFila] || 0) + cantNueva;
+        grupo.valorizadoTotal += valorizadoLote;
+
+        // 👇 FIX: cantExistencial, cantidad_nuevaConteoActual y diferencial SOLO si cantNueva > 0
+        if (cantNueva > 0) {
+          grupo.cantExistencial += parseFloat(prod.cantExistencial) || 0;
+
+          if (conteoFila === conteoParaFiltrar) {
+            grupo.cantidad_nuevaConteoActual =
+              (grupo.cantidad_nuevaConteoActual || 0) + cantNueva;
+          }
+
+          const cantExistFila = parseFloat(prod.cantExistencial) || 0;
+          grupo.diferencialPorConteo[conteoFila] =
+            (grupo.diferencialPorConteo[conteoFila] || 0) +
+            (cantNueva - cantExistFila);
+        }
+
+        if (!grupo.idtipoalmacen && idAlmacenFila) grupo.idtipoalmacen = idAlmacenFila;
+        if (!grupo.idsucursal && idSucursalFila) grupo.idsucursal = idSucursalFila;
 
         if (prod.idTomaInventario != null) {
           grupo.todosLosIds.push(prod.idTomaInventario);
@@ -307,9 +435,12 @@ export default function InventoryScreen({ navigation, route }) {
             cant_Nueva: cantNueva,
             ubicacion: ubicacion,
             conteo: conteoFila,
+            precio: precio,
+            valorizado: valorizadoLote,
           });
         } else {
           loteExistente.cant_Nueva += cantNueva;
+          loteExistente.valorizado = (loteExistente.valorizado || 0) + valorizadoLote;
           if (
             prod.idTomaInventario != null &&
             !loteExistente.idsTomaInventario.includes(prod.idTomaInventario)
@@ -323,29 +454,63 @@ export default function InventoryScreen({ navigation, route }) {
         }
       });
 
-      // 👇 Construir items SIN filtrar todavía
       const itemsList = Array.from(gruposMap.values()).map((grupo) => {
         const cantExist = parseFloat(grupo.cantExistencial) || 0;
         const c1 = grupo.conteos?.[1] || 0;
         const c2 = grupo.conteos?.[2] || 0;
         const c3 = grupo.conteos?.[3] || 0;
         const totalContado = c3 > 0 ? c3 : c2 > 0 ? c2 : c1 > 0 ? c1 : 0;
-        const diferencial = totalContado - cantExist;
+
+        const diferencial = grupo.diferencialPorConteo?.[conteoParaFiltrar] || 0;
+        const conteoAnterior = conteoParaFiltrar - 1;
+        const diferencialAnterior =
+          grupo.diferencialPorConteo?.[conteoAnterior] || 0;
 
         return {
           ...grupo,
           cantExistencial: cantExist,
           totalContado,
           diferencial,
-          ubicacion: grupo.ubicaciones.length > 0 ? grupo.ubicaciones.join(', ') : '-',
-          lote: grupo.lotes.length === 1 ? grupo.lotes[0].numLote : `${grupo.lotes.length} lotes`,
+          diferencialAnterior,
+          cantidad_nueva:
+            grupo.cantidad_nuevaConteoActual ?? grupo.cantidad_nueva ?? 0,
+          ubicacion:
+            grupo.ubicaciones.length > 0 ? grupo.ubicaciones.join(', ') : '-',
+          lote:
+            grupo.lotes.length === 1
+              ? grupo.lotes[0].numLote
+              : `${grupo.lotes.length} lotes`,
         };
       });
 
-      // 👇 Conteo 1: todos. Conteo 2/3: solo los que tienen diferencial
-      const itemsFiltrados = conteoActual >= 2
-        ? itemsList.filter((grupo) => Number(grupo.diferencial || 0) !== 0)
+      const itemsFiltrados = conteoParaFiltrar >= 2
+        ? itemsList.filter((grupo) =>
+            debePasarAConteo({
+              idAlmacen: grupo.idtipoalmacen,
+              idSucursal: grupo.idsucursal,
+              conteoActual: conteoParaFiltrar - 1,
+              diferencia: grupo.diferencialAnterior,
+              valorizadoTotal: grupo.valorizadoTotal,
+            })
+          )
         : itemsList;
+
+      console.log('🔎 DIAGNOSTICO FILTRO →', {
+        conteoActual,
+        conteoParaFiltrar,
+        inventarioActivoConteo: inventarioActivo?.conteo_actual,
+        totalItems: itemsList.length,
+        filtrados: itemsFiltrados.length,
+        primerItem: itemsList[0] ? {
+          codigo: itemsList[0].codigobarra,
+          idtipoalmacen: itemsList[0].idtipoalmacen,
+          idsucursal: itemsList[0].idsucursal,
+          diferencial: itemsList[0].diferencial,
+          diferencialAnterior: itemsList[0].diferencialAnterior,
+          valorizadoTotal: itemsList[0].valorizadoTotal,
+          cantidad_nueva: itemsList[0].cantidad_nueva,
+        } : null,
+      });
 
       setItems(itemsFiltrados);
     } catch (error) {
@@ -424,6 +589,13 @@ export default function InventoryScreen({ navigation, route }) {
   const handleIniciarInventario = () => {
     if (!tipoInventario) return Alert.alert('Error', 'Seleccione un tipo de inventario');
     if (almacenesSeleccionados.length === 0) return Alert.alert('Error', 'Seleccione al menos un almacén');
+
+    if (SUCURSALES_EXCLUIDAS_REAPERTURA.includes(String(idSucursalInventario))) {
+      return Alert.alert(
+        '⛔ No aplica',
+        'Esta reapertura no aplica para QF Droguería, ORVIT ni QF Almacén.'
+      );
+    }
 
     for (const alm of almacenesSeleccionados) {
       if (
@@ -549,7 +721,6 @@ export default function InventoryScreen({ navigation, route }) {
           if (result?.success) {
             ok++;
 
-            // 👇 Si es cierre de conteo (no finalizar), actualizar conteoActual e inventarioActivo
             if (!finalizar) {
               const nuevoConteo = Number(result.conteo_actual || conteo + 1);
               setConteoActual(nuevoConteo);
@@ -560,9 +731,8 @@ export default function InventoryScreen({ navigation, route }) {
                 estado: 'INICIADO',
               };
 
-              navigation.setParams({ inventarioActivo: invActualizado });
+              navigation.setParams({ inventarioActivo: { ...invActualizado } });
 
-              // Forzar recarga de productos con el nuevo conteo
               setTimeout(() => loadProducts(), 300);
             }
           } else {
@@ -621,12 +791,14 @@ export default function InventoryScreen({ navigation, route }) {
       setItems(newItems);
       Alert.alert('Éxito', `Cantidad actualizada a: ${product.cant_Nueva || 0}`);
     } else {
+      const precioProd = parseFloat(product.precio ?? product.Precio ?? 0) || 0;
+      const cantProd = parseFloat(product.cant_Nueva) || 0;
       const newItem = {
         idTomaInventario: product.idTomaInventario,
         codigobarra: barcodeValue,
         name: product.descripcion,
         lote: product.numLote || 'N/A',
-        cantidad_nueva: product.cant_Nueva || 0,
+        cantidad_nueva: cantProd,
         fecha_edicion: new Date().toLocaleString(),
         usuario: user?.empleado || user?.name || user?.username || 'Usuario',
         nombresucursal: product.nombresucursal || user?.sucursalNombre || 'N/A',
@@ -636,11 +808,15 @@ export default function InventoryScreen({ navigation, route }) {
         lotes: [{
           idTomaInventario: product.idTomaInventario,
           numLote: product.numLote || 'N/A',
-          cant_Nueva: product.cant_Nueva || 0,
+          cant_Nueva: cantProd,
           ubicacion: product.ubicacion || '-',
           conteo: conteoActual,
+          precio: precioProd,
         }],
         ubicaciones: product.ubicacion ? [product.ubicacion] : [],
+        valorizadoTotal: cantProd * precioProd,
+        idtipoalmacen: String(product.idtipoalmacen ?? product.idTipoAlmacen ?? product.idalmacen ?? '').trim(),
+        idsucursal: String(product.idsucursal_destino ?? product.idsucursal ?? user?.sucursalId ?? '').trim(),
       };
       setItems([...items, newItem]);
       Alert.alert('Éxito', 'Producto agregado');
@@ -845,6 +1021,12 @@ export default function InventoryScreen({ navigation, route }) {
           return '-';
         };
 
+        const valorizadoGrupo = arr.reduce((s, r) => {
+          const c = parseFloat(pick(r, 'cant_Nueva', 'Cant_Nueva') ?? 0) || 0;
+          const p = parseFloat(pick(r, 'precio', 'Precio', 'precioc') ?? 0) || 0;
+          return s + c * p;
+        }, 0);
+
         data.push({
           '#': contador++,
           Tipo_Inventario: tipoInventario || 'N/A',
@@ -860,6 +1042,7 @@ export default function InventoryScreen({ navigation, route }) {
           Cantidad_Existencial: cantExist,
           Cantidad_Registrada_Total: total,
           diferencial: dif,
+          Valorizado: valorizadoGrupo,
           Conteo_1: c1,
           Conteo_2: c2,
           Conteo_3: c3,
@@ -887,7 +1070,7 @@ export default function InventoryScreen({ navigation, route }) {
       ws['!cols'] = [
         { wch: 5 }, { wch: 14 }, { wch: 20 }, { wch: 15 }, { wch: 10 }, { wch: 40 },
         { wch: 14 }, { wch: 14 }, { wch: 25 }, { wch: 22 }, { wch: 25 },
-        { wch: 14 }, { wch: 18 }, { wch: 14 },
+        { wch: 14 }, { wch: 18 }, { wch: 14 }, { wch: 14 },
         { wch: 10 }, { wch: 10 }, { wch: 10 },
         { wch: 14 }, { wch: 35 }, { wch: 35 }, { wch: 35 },
         { wch: 30 }, { wch: 20 }, { wch: 20 },
@@ -1202,6 +1385,11 @@ export default function InventoryScreen({ navigation, route }) {
 
               <Text style={styles.usuario}>👤 Usuario: {item.usuario}</Text>
               <Text style={styles.quantityNew}>✨ Cantidad total: {item.cantidad_nueva}</Text>
+              {item.valorizadoTotal > 0 && (
+                <Text style={{ fontSize: 10, color: '#8e44ad', fontWeight: 'bold', marginTop: 2 }}>
+                  💰 Valorizado: {item.valorizadoTotal.toFixed(2)}
+                </Text>
+              )}
 
               <View style={styles.row}>
                 <View style={styles.actionButtons}>

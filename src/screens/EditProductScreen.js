@@ -51,7 +51,6 @@ const normalizarFecha = (fecha) => {
   }
 };
 
-// 👇 NUEVO: normaliza fechas para el backend (null o ISO válido, nunca "")
 const fechaParaApi = (fecha) => {
   if (!fecha) return null;
   const str = String(fecha).trim();
@@ -81,6 +80,13 @@ const pick = (obj, ...keys) => {
     if (obj[k] !== undefined && obj[k] !== null) return obj[k];
   }
   return undefined;
+};
+
+// 👇 CAMBIO 1: helper para extraer precio de cualquier objeto
+const extraerPrecio = (obj) => {
+  if (!obj) return 0;
+  const v = obj.precio ?? obj.Precio ?? obj.precioc ?? obj.precioUnitario ?? obj.costo ?? 0;
+  return parseFloat(v) || 0;
 };
 
 const agruparLotesGeneral = (
@@ -130,6 +136,8 @@ const agruparLotesGeneral = (
           0
       ) || 0;
 
+    const precioNum = extraerPrecio(item);
+
     const subLoteObj = {
       key: `${item.idproductolote || item.idlote || idx}`,
       idproductolote: item.idproductolote || item.idlote,
@@ -144,6 +152,7 @@ const agruparLotesGeneral = (
       idsucursal: idsucursal,
       nombresucursal: item.nombresucursal || defaultSucursalNombre,
       ubicacion: item.ubicacion || '-',
+      precio: precioNum,
     };
 
     if (!gruposMap.has(groupKey)) {
@@ -161,6 +170,7 @@ const agruparLotesGeneral = (
         idsucursal: idsucursal,
         nombresucursal: item.nombresucursal || defaultSucursalNombre,
         cantidadExistencial: cantExistNum,
+        precio: precioNum,
         subLotes: [subLoteObj],
         subLotesOcultos: [],
         cantInput: '',
@@ -176,6 +186,9 @@ const agruparLotesGeneral = (
       const grupo = gruposMap.get(groupKey);
       grupo.cantidadExistencial += cantExistNum;
       grupo.subLotes.push(subLoteObj);
+      if (!grupo.precio || grupo.precio === 0) {
+        grupo.precio = precioNum;
+      }
     }
   });
 
@@ -267,7 +280,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
   const [inputCantidad, setInputCantidad] = useState('');
   const [inputUbicacion, setInputUbicacion] = useState('');
 
-  // 👇 Modal lote manual (solo PT, solo 3 campos)
   const [modalLoteManualVisible, setModalLoteManualVisible] = useState(false);
   const [manualNumLote, setManualNumLote] = useState('');
   const [manualCantidad, setManualCantidad] = useState('');
@@ -291,6 +303,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     sucursal_destino: '',
     ubicacion: '',
     multiplo: 1,
+    precio: 0,
   });
 
   const [lotes, setLotes] = useState([]);
@@ -404,7 +417,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     setLoadingFn(true);
     try {
       const codigoActual = codigoOverride || product.codigobarra || barcode;
-
       const res = await obtenerLotesProductoGeneral(codigoActual, 0, idsucursal);
 
       if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
@@ -486,6 +498,25 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         } catch (e) {}
       }
 
+      // 👇 CAMBIO 2: precios del catálogo por lote
+      let preciosPorLote = {};
+      try {
+        const resLotesCat = await obtenerLotesGeneral(
+          codigoBarra,
+          idsucursal,
+          idtipoalmacen || inventarioActivo?.idtipoalmacen
+        );
+        if (resLotesCat && resLotesCat.success && Array.isArray(resLotesCat.data)) {
+          resLotesCat.data.forEach((l) => {
+            const numLoteCat = String(
+              l.numeroLote || l.numLote || l.tolote || 'S/L'
+            ).trim().toUpperCase();
+            const p = extraerPrecio(l);
+            if (p > 0) preciosPorLote[numLoteCat] = p;
+          });
+        }
+      } catch (e) {}
+
       registrosProducto.forEach((reg, idx) => {
         const cantNueva =
           parseFloat(pick(reg, 'Cant_Nueva', 'cant_Nueva', 'cant_nueva') ?? 0) || 0;
@@ -496,6 +527,15 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         const numLote = String(
           pick(reg, 'NumLote', 'numLote', 'numeroLote', 'tolote') || 'S/L'
         ).trim();
+
+        // 👇 CAMBIO 3: precio del registro o del catálogo
+        let precioReg = extraerPrecio(reg);
+        if (precioReg === 0) {
+          const numLoteUpper = numLote.toUpperCase();
+          if (preciosPorLote[numLoteUpper]) {
+            precioReg = preciosPorLote[numLoteUpper];
+          }
+        }
 
         const idToma =
           pick(reg, 'idtomainventario', 'idTomaInventario', 'IdTomaInventario') ||
@@ -554,6 +594,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
             idalmacen: idAlmacenReg ? Number(idAlmacenReg) : null,
             nombresucursal:
               pick(reg, 'nombresucursal', 'nombresucursal_logueado') || '',
+            precio: precioReg, // 👈 CAMBIO 4
             cantInput: '',
             ubicacionInput: '',
             ubicacionAgrupada: '',
@@ -597,7 +638,12 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           cantNueva,
           autorOriginal,
           conteo: conteoReg,
+          precio: precioReg, // 👈 CAMBIO 5
         });
+
+        if (!grupo.precio || grupo.precio === 0) {
+          grupo.precio = precioReg;
+        }
       });
 
       const todosLosGrupos = Array.from(gruposMap.values());
@@ -714,6 +760,22 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     return;
   };
 
+  const volverAInventory = (paramsExtra = {}) => {
+    navigation.navigate('Inventory', {
+      user,
+      inventarioActivo: inventarioActivo || (idaperturainventario ? {
+        idaperturainventario,
+        idtipoalmacen: idtipoalmacen ?? null,
+        estado: 'INICIADO',
+        tipo: route.params?.tipoInventario || 'PARCIAL',
+        idsucursal_inventario: String(user?.sucursalId || ''),
+        nombre_sucursal_inventario: user?.sucursalNombre || '',
+        conteo_actual: conteoActual,
+      } : undefined),
+      ...paramsExtra,
+    });
+  };
+
   const loadInitialData = async () => {
     setLoading(true);
     try {
@@ -747,6 +809,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           ubicacion: '',
           cant_Nueva: '',
           multiplo: productoData.multiplo || 1,
+          precio: extraerPrecio(productoData), // 👈 CAMBIO 8
         });
 
         let yaExiste = false;
@@ -781,7 +844,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           idProducto: '', descripcion: '', numLote: '', cantExistencial: '',
           fechaFabricacion: '', fechaValidez: '', fechaRecepcion: '', cant_Nueva: '',
           codigobarra: barcode || '', nombresucursal: user?.sucursalNombre || '',
-          sucursal_destino: '', ubicacion: '', multiplo: 1,
+          sucursal_destino: '', ubicacion: '', multiplo: 1, precio: 0,
         });
 
         if (barcode) await loadLotes(barcode, null, false, 1);
@@ -809,13 +872,14 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           sucursal_destino: existingTake.sucursal_destino || '',
           ubicacion: existingTake.ubicacion || '',
           multiplo: existingTake.multiplo || 1,
+          precio: extraerPrecio(existingTake),
         });
 
         setModoEditarReal(true);
         await loadLotes(existingTake.codigobarra || barcode, null, true, existingTake.multiplo || 1);
       } else {
         Alert.alert('Error', 'No se encontró el producto');
-        navigation.goBack();
+        volverAInventory();
       }
     } catch (error) {
       console.error('❌ Error en loadInitialData:', error);
@@ -834,7 +898,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     setBuscandoPorId(true);
     try {
       const sucursalId = user?.sucursalId || 0;
-
       const res = await obtenerInfoProductoGeneral(idProd, 0, sucursalId);
 
       if (!res) {
@@ -875,6 +938,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         codigobarra: codigoParaUsar || prev.codigobarra,
         nombresucursal: productFromCatalog.nombresucursal || prev.nombresucursal,
         multiplo: productFromCatalog.multiplo || prev.multiplo,
+        precio: extraerPrecio(res), // 👈 CAMBIO 9
       }));
 
       setLoteEscaneadoInfo({
@@ -921,7 +985,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
       return;
     }
 
-    const hoy = new Date().toISOString().split('T')[0];
     const fechaRecepcionDefault = product.fechaRecepcion || null;
     const fechaValidezDefault = product.fechaValidez || null;
     const fechaFabricacionDefault = product.fechaFabricacion || null;
@@ -940,6 +1003,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
       idsucursal: String(sucursalUsuario),
       idalmacen: ALMACEN_PRODUCTO_TERMINADO,
       nombresucursal: user?.sucursalNombre || 'SUCURSAL',
+      precio: Number(product.precio) || 0,
       cantInput: cantStr,
       ubicacionInput: manualUbicacion || '',
       ubicacionAgrupada: '-',
@@ -1071,9 +1135,10 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         const cantInputStr = String(lote.cantInput ?? '').trim();
         const tieneCantidad = cantInputStr !== '';
 
-        if (modoEditarReal && !tieneCantidad && !lote.tieneRegistroPropio && !lote.esManual) {
-          continue;
-        }
+   // Ya no saltamos lotes vacíos: se registran todos (con cant_Nueva = 0 y precio = 0)
+// if (!tieneCantidad && !lote.tieneRegistroPropio && !lote.esManual) {
+//   continue;
+// }
 
         if (modoEditarReal && !lote.esManual) {
           const idsDelUsuarioMismoConteo = (lote.subLotes || [])
@@ -1107,10 +1172,30 @@ export default function EditProductScreen({ route, navigation: navigationProp })
 
         const ubicacionLote = lote.ubicacionInput && lote.ubicacionInput.trim() !== '' ? lote.ubicacionInput.trim() : '-';
 
-        // 👇 FECHAS NORMALIZADAS (null o ISO, nunca "")
-    const fechaRecepcionLote = fechaParaApi(
-  lote.fechaRecepcion || product.fechaRecepcion || null
-);
+        // 👇 CAMBIO 6: calcular precio final
+        const precioDeSubLote = (lote.subLotes || []).find((s) => Number(s.precio) > 0)?.precio || 0;
+        const precioLote =
+          Number(lote.precio) ||
+          Number(precioDeSubLote) ||
+          Number(product.precio) ||
+          0;
+
+        const precioParaEnviar = cantNuevaFinal > 0 ? precioLote : 0;
+
+        console.log('🔎 DEBUG PRECIO HANDLE SAVE →', {
+          numLote: lote.numeroLote,
+          lotePrecio: lote.precio,
+          precioDeSubLote,
+          productPrecio: product.precio,
+          precioLote,
+          precioParaEnviar,
+          cantNuevaFinal,
+          conteoActual,
+        });
+
+        const fechaRecepcionLote = fechaParaApi(
+          lote.fechaRecepcion || product.fechaRecepcion || null
+        );
         const fechaValidezLote = fechaParaApi(lote.fechaValidez || product.fechaValidez);
         const fechaFabricacionLote = fechaParaApi(lote.fechaFabricacion || product.fechaFabricacion);
 
@@ -1131,6 +1216,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
           ubicacion: ubicacionLote,
           cant_Nueva: Number(cantNuevaFinal) || 0,
           idtipoalmacen: lote.idalmacen ?? null,
+          precio: precioParaEnviar, // 👈 CAMBIO 7
         };
 
         const res = await insertTomaInventario(payload, user, idAperturaParaEnviar, conteoActual);
@@ -1184,6 +1270,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
               ubicacion: '-',
               cant_Nueva: 0,
               idtipoalmacen: oculto.idalmacen ?? lote.idalmacen ?? null,
+              precio: 0,
             };
 
             const resOculto = await insertTomaInventario(
@@ -1566,7 +1653,6 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         </View>
       </Modal>
 
-      {/* 👇 Modal lote manual: solo 3 campos */}
       <Modal visible={modalLoteManualVisible} transparent={true} animationType="fade" onRequestClose={() => setModalLoteManualVisible(false)}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
