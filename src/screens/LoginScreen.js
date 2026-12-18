@@ -13,6 +13,7 @@ export default function LoginScreen({ navigation, route }) {
   const [sucursalSeleccionada, setSucursalSeleccionada] = useState(null);
   const [cargandoSucursales, setCargandoSucursales] = useState(false);
   const [dropdownAbierto, setDropdownAbierto] = useState(false);
+  const [filtroSucursal, setFiltroSucursal] = useState('');
   const [autoLoginLoading, setAutoLoginLoading] = useState(true);
 
   useEffect(() => {
@@ -25,6 +26,7 @@ export default function LoginScreen({ navigation, route }) {
       setSucursales([]);
       setSucursalSeleccionada(null);
       setDropdownAbierto(false);
+      setFiltroSucursal('');
       return;
     }
 
@@ -48,20 +50,8 @@ export default function LoginScreen({ navigation, route }) {
         return;
       }
 
-      // const esAdminUser = (info.area || '').toUpperCase().includes('ADMIN');
       const todas = await listarSucursales();
-
-      let listaFinal = todas;
-      /*
-      if (esAdminUser) {
-        listaFinal = todas;
-      } else {
-        listaFinal = todas.filter(s => s.idsucursal === info.idsucursal);
-        if (listaFinal.length === 0 && info.idsucursal) {
-          listaFinal = [{ idsucursal: info.idsucursal, nombreSucursal: 'Mi sucursal' }];
-        }
-      }
-      */
+      const listaFinal = todas;
 
       setSucursales(listaFinal);
 
@@ -95,10 +85,6 @@ export default function LoginScreen({ navigation, route }) {
           if (result.success) {
             const info = await obtenerInfoUsuario(creds.username).catch(() => null);
             const todas = await listarSucursales().catch(() => []);
-            // const esAdminUser = (info?.area || result.user?.role || '').toUpperCase().includes('ADMIN');
-            // const listaFinal = esAdminUser
-            //   ? todas
-            //   : todas.filter(s => s.idsucursal === (info?.idsucursal || result.user?.sucursal));
             const listaFinal = todas;
 
             let sucursalToUse = listaFinal.find(s => s.idsucursal === creds.sucursal?.idsucursal) || listaFinal[0];
@@ -161,6 +147,17 @@ export default function LoginScreen({ navigation, route }) {
     }
     setLoading(false);
   };
+
+  // ✅ Filtro de sucursales por nombre o ID
+  const sucursalesFiltradas = (() => {
+    const q = String(filtroSucursal || '').trim().toUpperCase();
+    if (!q) return sucursales;
+    return sucursales.filter((s) => {
+      const nombre = String(s.nombreSucursal || '').toUpperCase();
+      const id = String(s.idsucursal ?? '');
+      return nombre.includes(q) || id.includes(q);
+    });
+  })();
 
   if (autoLoginLoading) {
     return (
@@ -229,32 +226,60 @@ export default function LoginScreen({ navigation, route }) {
             <Text style={styles.branchSelectorIcon}>{dropdownAbierto ? '▲' : '▼'}</Text>
           </TouchableOpacity>
 
-          {/* Lista desplegable inline */}
+          {/* Lista desplegable inline con buscador */}
           {dropdownAbierto && sucursales.length > 0 && (
             <View style={styles.dropdownList}>
-              <ScrollView nestedScrollEnabled style={{ maxHeight: 200 }}>
-                {sucursales.map((item) => (
+              {/* ✅ Buscador */}
+              <View style={styles.searchContainer}>
+                <TextInput
+                  style={styles.searchInput}
+                  placeholder="🔍 Buscar sucursal..."
+                  placeholderTextColor="#999"
+                  value={filtroSucursal}
+                  onChangeText={setFiltroSucursal}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {filtroSucursal.length > 0 && (
                   <TouchableOpacity
-                    key={item.idsucursal.toString()}
-                    style={[
-                      styles.branchOption,
-                      sucursalSeleccionada?.idsucursal === item.idsucursal && styles.branchOptionSelected,
-                    ]}
-                    onPress={() => {
-                      setSucursalSeleccionada(item);
-                      setDropdownAbierto(false);
-                    }}
+                    style={styles.searchClear}
+                    onPress={() => setFiltroSucursal('')}
                   >
-                    <Text
-                      style={[
-                        styles.branchOptionText,
-                        sucursalSeleccionada?.idsucursal === item.idsucursal && styles.branchOptionTextSelected,
-                      ]}
-                    >
-                      {item.nombreSucursal}
-                    </Text>
+                    <Text style={styles.searchClearText}>✕</Text>
                   </TouchableOpacity>
-                ))}
+                )}
+              </View>
+
+              <ScrollView nestedScrollEnabled style={{ maxHeight: 220 }}>
+                {sucursalesFiltradas.length === 0 ? (
+                  <Text style={styles.emptySearchText}>
+                    No se encontraron sucursales para "{filtroSucursal}"
+                  </Text>
+                ) : (
+                  sucursalesFiltradas.map((item) => (
+                    <TouchableOpacity
+                      key={item.idsucursal.toString()}
+                      style={[
+                        styles.branchOption,
+                        sucursalSeleccionada?.idsucursal === item.idsucursal && styles.branchOptionSelected,
+                      ]}
+                      onPress={() => {
+                        setSucursalSeleccionada(item);
+                        setDropdownAbierto(false);
+                        setFiltroSucursal('');
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.branchOptionText,
+                          sucursalSeleccionada?.idsucursal === item.idsucursal && styles.branchOptionTextSelected,
+                        ]}
+                      >
+                        {item.nombreSucursal}
+                      </Text>
+                    </TouchableOpacity>
+                  ))
+                )}
               </ScrollView>
             </View>
           )}
@@ -302,6 +327,38 @@ const styles = StyleSheet.create({
     borderColor: '#ddd',
     overflow: 'hidden',
   },
+
+  // ✅ Estilos del buscador
+  searchContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: '#eee',
+    paddingHorizontal: 10,
+    backgroundColor: '#fafafa',
+  },
+  searchInput: {
+    flex: 1,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: '#2c3e50',
+  },
+  searchClear: {
+    padding: 6,
+  },
+  searchClearText: {
+    fontSize: 14,
+    color: '#95a5a6',
+    fontWeight: 'bold',
+  },
+  emptySearchText: {
+    padding: 15,
+    textAlign: 'center',
+    color: '#95a5a6',
+    fontSize: 13,
+    fontStyle: 'italic',
+  },
+
   branchOption: { padding: 15, borderBottomWidth: 1, borderBottomColor: '#eee' },
   branchOptionSelected: { backgroundColor: '#3498db' },
   branchOptionText: { fontSize: 16, color: '#2c3e50' },

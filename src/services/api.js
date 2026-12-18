@@ -3,11 +3,11 @@ import * as FileSystem from 'expo-file-system';
 import { consolidarLotesDrogueria } from '../utils/drogueriaLotes';
 
 
-const API_BASE_URL = 'http://apiqfventas.qf.com.pe'; // PRUEBAS
+const API_BASE_URL = 'http://192.168.100.113:5236'; // PRUEBAS
 
 
 
-//const API_BASE_URL = 'http://apiqfventas.qf.com.pe'; // PRODUCCION
+//const API_BASE_URL = 'http://192.168.101.16:5236'; // PRODUCCION
 
 
 

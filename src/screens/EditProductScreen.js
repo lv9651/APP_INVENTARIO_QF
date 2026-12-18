@@ -82,12 +82,36 @@ const pick = (obj, ...keys) => {
   return undefined;
 };
 
-// 👇 CAMBIO 1: helper para extraer precio de cualquier objeto
 const extraerPrecio = (obj) => {
   if (!obj) return 0;
   const v = obj.precio ?? obj.Precio ?? obj.precioc ?? obj.precioUnitario ?? obj.costo ?? 0;
   return parseFloat(v) || 0;
 };
+
+// ✅ "45" = 45 unidades, "1F4" = 1 caja + 4 sueltas
+const parseCantidad = (str, multiplo) => {
+  const s = String(str || '').trim().toUpperCase();
+  if (!s) return 0;
+
+  const partes = s.split('F');
+  if (partes.length === 2) {
+    const cajas = parseFloat(partes[0]) || 0;
+    const sueltas = parseFloat(partes[1]) || 0;
+    return cajas * (Number(multiplo) || 1) + sueltas;
+  }
+  return parseFloat(s) || 0;
+};
+
+// ✅ Pick de idaperturainventario (centralizado)
+const APERTURA_KEYS = [
+  'idaperturainventario',
+  'idAperturaInventario',
+  'IdAperturaInventario',
+  'idapertura_inventario',
+  'IDAPERTURAINVENTARIO',
+  'apertura',
+  'id_apertura',
+];
 
 const agruparLotesGeneral = (
   rawList,
@@ -124,9 +148,7 @@ const agruparLotesGeneral = (
       item.idalmacen ?? item.idAlmacen ?? item.idtipoalmacen ?? ''
     ).trim();
 
-    const groupKey = esPT
-      ? `${idProducto}__${numLote.toUpperCase()}__${idsucursal}__${idalmacen}`
-      : `${idProducto}__${numLote.toUpperCase()}__${fRecepcionNorm}__${idsucursal}`;
+    const groupKey = `${idProducto}__${numLote.toUpperCase()}__${fRecepcionNorm}__${idsucursal}__${idalmacen}`;
 
     const cantExistNum =
       parseFloat(
@@ -417,16 +439,15 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     setLoadingFn(true);
     try {
       const codigoActual = codigoOverride || product.codigobarra || barcode;
-     const res = await obtenerLotesProductoGeneral(codigoActual, 0, idsucursal);
+      const res = await obtenerLotesProductoGeneral(codigoActual, 0, idsucursal);
 
-if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
-  // 👇 FIX: filtrar por idsucursal
-  const lotesFiltrados = res.data.filter(
-    (l) => String(l.idsucursal) === String(idsucursal)
-  );
-  const agrupados = agruparLotesGeneral(lotesFiltrados, idsucursal, nombreSucursal, true);
-  setLotesFn(agrupados);
-}
+      if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
+        const lotesFiltrados = res.data.filter(
+          (l) => String(l.idsucursal) === String(idsucursal)
+        );
+        const agrupados = agruparLotesGeneral(lotesFiltrados, idsucursal, nombreSucursal, true);
+        setLotesFn(agrupados);
+      }
     } catch (e) {
       console.error(`Error cargando lotes PT de ${nombreSucursal}:`, e);
       setLotesFn([]);
@@ -438,16 +459,15 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
   const cargarLotesTab = async (idsucursal, nombreSucursal, setLotesFn, setLoadingFn) => {
     setLoadingFn(true);
     try {
-   const res = await obtenerLotesGeneral(barcode, idsucursal, idtipoalmacen || inventarioActivo?.idtipoalmacen);
+      const res = await obtenerLotesGeneral(barcode, idsucursal, idtipoalmacen || inventarioActivo?.idtipoalmacen);
 
-if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
-  // 👇 FIX: filtrar por idsucursal
-  const lotesFiltrados = res.data.filter(
-    (l) => String(l.idsucursal) === String(idsucursal)
-  );
-  const agrupados = agruparLotesGeneral(lotesFiltrados, idsucursal, nombreSucursal, false);
-  setLotesFn(agrupados);
-} else {
+      if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
+        const lotesFiltrados = res.data.filter(
+          (l) => String(l.idsucursal) === String(idsucursal)
+        );
+        const agrupados = agruparLotesGeneral(lotesFiltrados, idsucursal, nombreSucursal, false);
+        setLotesFn(agrupados);
+      } else {
         setLotesFn([]);
       }
     } catch (e) {
@@ -477,12 +497,61 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
     try {
       const todosLosRegistros = await getTomaInventario(null);
 
-      const registrosProducto = (todosLosRegistros || []).filter((r) => {
+      const aperturaActiva = String(idaperturainventario ?? '').trim();
+
+      // ✅ Resolver almacén del inventario activo
+      let almacenInventario = String(
+        inventarioActivo?.idtipoalmacen ?? idtipoalmacen ?? ''
+      ).trim();
+
+      if (!almacenInventario) {
+        try {
+          const estadoRes = await getInventarioEstado();
+          const lista = Array.isArray(estadoRes?.data)
+            ? estadoRes.data
+            : Array.isArray(estadoRes)
+            ? estadoRes
+            : [estadoRes];
+          const invActivo = lista.find(
+            (inv) =>
+              String(inv?.idaperturainventario ?? inv?.id ?? '') === aperturaActiva
+          );
+          if (invActivo) {
+            almacenInventario = String(invActivo.idtipoalmacen ?? '').trim();
+          }
+        } catch (e) {}
+      }
+
+      // ✅ LOG: candidatos por código + su apertura
+      const candidatosPorCodigo = (todosLosRegistros || []).filter((r) => {
         const codReg = String(
           pick(r, 'CodigoBarra', 'codigoBarra', 'codigobarra') || ''
         ).trim();
-        const codBuscar = String(codigoBarra || '').trim();
-        return codReg === codBuscar;
+        return codReg === String(codigoBarra || '').trim();
+      });
+
+      console.log('🔎 FILTRO INVENTARIO →', {
+        aperturaActiva,
+        almacenInventario,
+        candidatos: candidatosPorCodigo.map((r) => ({
+          apertura: pick(r, ...APERTURA_KEYS),
+          idsuc: pick(r, 'idsucursal_destino', 'idsucursal', 'id_sucursal_origen', 'idsucursal_logueado'),
+          idalm: pick(r, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen'),
+          cantNueva: pick(r, 'Cant_Nueva', 'cant_Nueva', 'cant_nueva', 'CANT_NUEVA', 'cantnueva'),
+        })),
+      });
+
+      // ✅ FILTRO: por apertura + almacén
+      const registrosProducto = candidatosPorCodigo.filter((r) => {
+        const aperturaReg = String(pick(r, ...APERTURA_KEYS) ?? '').trim();
+        if (aperturaActiva && aperturaReg && aperturaReg !== aperturaActiva) return false;
+
+        const idAlm = String(
+          pick(r, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen') || ''
+        ).trim();
+        if (almacenInventario && idAlm && idAlm !== almacenInventario) return false;
+
+        return true;
       });
 
       const gruposMap = new Map();
@@ -501,7 +570,6 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
         } catch (e) {}
       }
 
-      // 👇 CAMBIO 2: precios del catálogo por lote
       let preciosPorLote = {};
       try {
         const resLotesCat = await obtenerLotesGeneral(
@@ -522,7 +590,7 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
 
       registrosProducto.forEach((reg, idx) => {
         const cantNueva =
-          parseFloat(pick(reg, 'Cant_Nueva', 'cant_Nueva', 'cant_nueva') ?? 0) || 0;
+          parseFloat(pick(reg, 'Cant_Nueva', 'cant_Nueva', 'cant_nueva', 'CANT_NUEVA', 'cantnueva') ?? 0) || 0;
 
         const ubicRaw = pick(reg, 'ubicacion', 'Ubicacion') || '';
         const ubic = ubicRaw && ubicRaw !== '-' ? String(ubicRaw).trim() : '';
@@ -531,7 +599,6 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
           pick(reg, 'NumLote', 'numLote', 'numeroLote', 'tolote') || 'S/L'
         ).trim();
 
-        // 👇 CAMBIO 3: precio del registro o del catálogo
         let precioReg = extraerPrecio(reg);
         if (precioReg === 0) {
           const numLoteUpper = numLote.toUpperCase();
@@ -559,12 +626,24 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
         ).trim();
 
         const autorOriginal = {
-          idEmpleado: pick(reg, 'IdEmpleado', 'idEmpleado', 'idempleado') || null,
-          usuarioRegistro:
-            pick(reg, 'UsuarioRegistro', 'usuarioRegistro', 'username') || '',
-          empleadoRegistro:
-            pick(reg, 'EmpleadoRegistro', 'empleadoRegistro', 'empleado') || '',
-          idusuario: pick(reg, 'idusuario', 'IdUsuario') || null,
+          idEmpleado: pick(
+            reg,
+            'IdEmpleado', 'idEmpleado', 'idempleado', 'IDEMPLEADO', 'id_empleado'
+          ) || null,
+          usuarioRegistro: pick(
+            reg,
+            'UsuarioRegistro', 'usuarioRegistro', 'usuarioregistro',
+            'USUARIOREGISTRO', 'username', 'UserName'
+          ) || '',
+          empleadoRegistro: pick(
+            reg,
+            'EmpleadoRegistro', 'empleadoRegistro', 'empleadoregistro',
+            'EMPLEADOREGISTRO', 'empleado'
+          ) || '',
+          idusuario: pick(
+            reg,
+            'idusuario', 'IdUsuario', 'IDUSUARIO', 'id_usuario'
+          ) || null,
         };
 
         const fechaRecepRaw = pick(
@@ -597,7 +676,7 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
             idalmacen: idAlmacenReg ? Number(idAlmacenReg) : null,
             nombresucursal:
               pick(reg, 'nombresucursal', 'nombresucursal_logueado') || '',
-            precio: precioReg, // 👈 CAMBIO 4
+            precio: precioReg,
             cantInput: '',
             ubicacionInput: '',
             ubicacionAgrupada: '',
@@ -641,7 +720,7 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
           cantNueva,
           autorOriginal,
           conteo: conteoReg,
-          precio: precioReg, // 👈 CAMBIO 5
+          precio: precioReg,
         });
 
         if (!grupo.precio || grupo.precio === 0) {
@@ -713,13 +792,7 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
         grupo.tieneRegistroPropio = tieneRegistroPropio;
 
         if (tieneRegistroPropio && cantUsuarioActual > 0) {
-          if (multiploActual > 1) {
-            const cajas = Math.floor(cantUsuarioActual / multiploActual);
-            const sueltas = cantUsuarioActual % multiploActual;
-            grupo.cantInput = `${cajas}F${sueltas}`;
-          } else {
-            grupo.cantInput = String(cantUsuarioActual);
-          }
+          grupo.cantInput = String(cantUsuarioActual);
         } else {
           grupo.cantInput = '';
         }
@@ -812,23 +885,51 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
           ubicacion: '',
           cant_Nueva: '',
           multiplo: productoData.multiplo || 1,
-          precio: extraerPrecio(productoData), // 👈 CAMBIO 8
+          precio: extraerPrecio(productoData),
         });
 
         let yaExiste = false;
         try {
           const todosLosRegistros = await getTomaInventario(null);
-       const registrosProducto = (todosLosRegistros || []).filter((r) => {
-  const codReg = String(pick(r, 'CodigoBarra', 'codigoBarra', 'codigobarra') || '').trim();
-  const codBuscar = String(codigoBarra || '').trim();
-  if (codReg !== codBuscar) return false;
 
-  // 👇 FIX: filtrar por idsucursal
-  const idSuc = String(
-    pick(r, 'idsucursal_destino', 'idsucursal', 'id_sucursal_origen', 'idsucursal_logueado') || ''
-  ).trim();
-  return !idSuc || idSuc === String(idsucursal);
-});
+          const aperturaActiva = String(idaperturainventario ?? '').trim();
+          let almacenInv = String(
+            inventarioActivo?.idtipoalmacen ?? idtipoalmacen ?? ''
+          ).trim();
+
+          if (!almacenInv) {
+            try {
+              const estadoRes = await getInventarioEstado();
+              const lista = Array.isArray(estadoRes?.data)
+                ? estadoRes.data
+                : Array.isArray(estadoRes)
+                ? estadoRes
+                : [estadoRes];
+              const invActivo = lista.find(
+                (inv) =>
+                  String(inv?.idaperturainventario ?? inv?.id ?? '') === aperturaActiva
+              );
+              if (invActivo) almacenInv = String(invActivo.idtipoalmacen ?? '').trim();
+            } catch (e) {}
+          }
+
+          const candidatosPorCodigo = (todosLosRegistros || []).filter((r) => {
+            const codReg = String(pick(r, 'CodigoBarra', 'codigoBarra', 'codigobarra') || '').trim();
+            return codReg === String(codigoBarra || '').trim();
+          });
+
+          const registrosProducto = candidatosPorCodigo.filter((r) => {
+            const aperturaReg = String(pick(r, ...APERTURA_KEYS) ?? '').trim();
+            if (aperturaActiva && aperturaReg && aperturaReg !== aperturaActiva) return false;
+
+            const idAlm = String(
+              pick(r, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen') || ''
+            ).trim();
+            if (almacenInv && idAlm && idAlm !== almacenInv) return false;
+
+            return true;
+          });
+
           yaExiste = registrosProducto.length > 0;
         } catch (err) {}
 
@@ -948,7 +1049,7 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
         codigobarra: codigoParaUsar || prev.codigobarra,
         nombresucursal: productFromCatalog.nombresucursal || prev.nombresucursal,
         multiplo: productFromCatalog.multiplo || prev.multiplo,
-        precio: extraerPrecio(res), // 👈 CAMBIO 9
+        precio: extraerPrecio(res),
       }));
 
       setLoteEscaneadoInfo({
@@ -1145,11 +1246,6 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
         const cantInputStr = String(lote.cantInput ?? '').trim();
         const tieneCantidad = cantInputStr !== '';
 
-   // Ya no saltamos lotes vacíos: se registran todos (con cant_Nueva = 0 y precio = 0)
-// if (!tieneCantidad && !lote.tieneRegistroPropio && !lote.esManual) {
-//   continue;
-// }
-
         if (modoEditarReal && !lote.esManual) {
           const idsDelUsuarioMismoConteo = (lote.subLotes || [])
             .filter((sub) => {
@@ -1167,22 +1263,11 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
           }
         }
 
-        let cantNuevaFinal = 0;
         const multiploProducto = Number(product.multiplo) || 1;
-
-        if (cantInputStr.toUpperCase().includes('F')) {
-          const partes = cantInputStr.toUpperCase().split('F');
-          const cajas = parseFloat(partes[0]) || 0;
-          const sueltas = parseFloat(partes[1]) || 0;
-          cantNuevaFinal = (cajas * multiploProducto) + sueltas;
-        } else {
-          const cantIngresada = parseFloat(cantInputStr) || 0;
-          cantNuevaFinal = cantIngresada * multiploProducto;
-        }
+        const cantNuevaFinal = parseCantidad(cantInputStr, multiploProducto);
 
         const ubicacionLote = lote.ubicacionInput && lote.ubicacionInput.trim() !== '' ? lote.ubicacionInput.trim() : '-';
 
-        // 👇 CAMBIO 6: calcular precio final
         const precioDeSubLote = (lote.subLotes || []).find((s) => Number(s.precio) > 0)?.precio || 0;
         const precioLote =
           Number(lote.precio) ||
@@ -1226,7 +1311,7 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
           ubicacion: ubicacionLote,
           cant_Nueva: Number(cantNuevaFinal) || 0,
           idtipoalmacen: lote.idalmacen ?? null,
-          precio: precioParaEnviar, // 👈 CAMBIO 7
+          precio: precioParaEnviar,
         };
 
         const res = await insertTomaInventario(payload, user, idAperturaParaEnviar, conteoActual);
@@ -1630,17 +1715,18 @@ if (res && res.success && Array.isArray(res.data) && res.data.length > 0) {
             <Text style={styles.modalTitle}>Editar Lote</Text>
             <Text style={{ textAlign: 'center', marginBottom: 10, color: '#64748b', fontWeight: 'bold' }}>{loteEditando?.numeroLote}</Text>
 
-            <Text style={styles.label}>Cantidad (Ej: 1F4):</Text>
+            <Text style={styles.label}>Cantidad (Ej: 1F4 o 45):</Text>
             <TextInput
               style={styles.modalInput}
               value={inputCantidad}
               onChangeText={(text) => {
-                const esPT = Number(inventarioActivo?.idtipoalmacen || idtipoalmacen) === ALMACEN_PRODUCTO_TERMINADO;
-                setInputCantidad(esPT ? text.toUpperCase() : text.replace(/[^0-9.]/g, ''));
+                setInputCantidad(
+                  String(text).toUpperCase().replace(/[^0-9.F]/g, '')
+                );
               }}
               placeholder="0"
               autoFocus
-              keyboardType={Number(inventarioActivo?.idtipoalmacen || idtipoalmacen) === ALMACEN_PRODUCTO_TERMINADO ? "default" : "numeric"}
+              keyboardType="default"
             />
 
             <Text style={styles.label}>Ubicación:</Text>

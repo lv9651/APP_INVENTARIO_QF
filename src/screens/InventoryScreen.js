@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, FlatList, TouchableOpacity, StyleSheet, Alert, Modal, BackHandler, ActivityIndicator } from 'react-native';
+import { View, Text, FlatList, TouchableOpacity, StyleSheet, Alert, Modal, BackHandler, ActivityIndicator, TextInput } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as XLSX from 'xlsx';
@@ -23,9 +23,7 @@ const ID_ALMACEN_MATERIA_PRIMA = '101';
 const ID_ALMACEN_ENVASES = '102';
 const ID_ALMACEN_ECONOMATO = '168';
 
-// 👇 Solo QF Droguería (66) se excluye
 const SUCURSALES_EXCLUIDAS_REAPERTURA = ['66'];
-
 const SUCURSAL_ORVIT = '67';
 const SUCURSAL_QF_ALMACEN = '22';
 
@@ -40,32 +38,25 @@ const esSucursalOrvitOrQfAlmacen = (idSuc) =>
   String(idSuc) === SUCURSAL_ORVIT || String(idSuc) === SUCURSAL_QF_ALMACEN;
 
 const debePasarAConteo = ({ idAlmacen, idSucursal, conteoActual, diferencia, valorizadoTotal }) => {
-  // 👇 Solo QF Droguería (66) se excluye
   if (SUCURSALES_EXCLUIDAS_REAPERTURA.includes(String(idSucursal))) return false;
 
   const dif = Math.abs(Number(diferencia) || 0);
   const valorizado = Math.abs(Number(valorizadoTotal) || 0);
 
-  // 👇 PT (131): cantidad >= 1
   if (esAlmacenPT(idAlmacen)) {
     return dif >= 1;
   }
 
-  // 👇 MP (101), Envases (102), Economato (168): valorizado
-  //    - Conteo 1 → 2: valorizado >= 50
-  //    - Conteo 2 → 3: valorizado >= 300
   if (esAlmacenMPoEnvase(idAlmacen)) {
     if (conteoActual === 1) return valorizado >= 50;
     if (conteoActual === 2) return valorizado >= 300;
     return false;
   }
 
-  // 👇 ORVIT (67) y QF Almacén (22): misma lógica que PT → cantidad >= 1
   if (esSucursalOrvitOrQfAlmacen(idSucursal)) {
     return dif >= 1;
   }
 
-  // 👇 Otros almacenes (fallback): cantidad >= 1
   if (conteoActual === 1) return dif >= 1;
   if (conteoActual === 2) return dif >= 1;
   return false;
@@ -136,6 +127,9 @@ export default function InventoryScreen({ navigation, route }) {
   const [procesandoSegundos, setProcesandoSegundos] = useState(0);
   const [procesandoProgreso, setProcesandoProgreso] = useState(null);
 
+  // ✅ NUEVO: filtro de productos
+  const [filtroProducto, setFiltroProducto] = useState('');
+
   const user = route.params?.user;
   const inventarioActivoRaw = route.params?.inventarioActivo;
   const inventarioActivo = Array.isArray(inventarioActivoRaw)
@@ -165,7 +159,6 @@ export default function InventoryScreen({ navigation, route }) {
 
   const almacenSeleccionado = almacenesSeleccionados[0] || null;
 
-  // 👇 Leer conteo desde backend al montar
   useEffect(() => {
     const cargarConteoDesdeBackend = async () => {
       try {
@@ -196,7 +189,6 @@ export default function InventoryScreen({ navigation, route }) {
     cargarConteoDesdeBackend();
   }, []);
 
-  // 👇 FIX: actualizar conteoActual SIEMPRE
   useEffect(() => {
     const nuevoConteo = Number(
       route.params?.inventarioActivo?.conteo_actual ??
@@ -339,7 +331,6 @@ export default function InventoryScreen({ navigation, route }) {
 
       productos = filtrarPorAlmacen(productos);
 
-      // 👇 FIX: calcular conteoParaFiltrar ANTES del forEach
       let conteoParaFiltrar = conteoActual;
       if (conteoParaFiltrar === 1) {
         try {
@@ -426,7 +417,6 @@ export default function InventoryScreen({ navigation, route }) {
         grupo.conteos[conteoFila] = (grupo.conteos[conteoFila] || 0) + cantNueva;
         grupo.valorizadoTotal += valorizadoLote;
 
-        // 👇 FIX: cantExistencial, cantidad_nuevaConteoActual y diferencial SOLO si cantNueva > 0
         if (cantNueva > 0) {
           grupo.cantExistencial += parseFloat(prod.cantExistencial) || 0;
 
@@ -550,6 +540,17 @@ export default function InventoryScreen({ navigation, route }) {
       navigation.setParams({ productoActualizado: null, actualizarLista: false });
     }
   }, [route.params]);
+
+  // ✅ NUEVO: filtro por código o nombre
+  const itemsFiltrados = (() => {
+    const q = String(filtroProducto || '').trim().toUpperCase();
+    if (!q) return items;
+    return items.filter((it) => {
+      const cod = String(it.codigobarra || '').toUpperCase();
+      const name = String(it.name || '').toUpperCase();
+      return cod.includes(q) || name.includes(q);
+    });
+  })();
 
   const toggleExpandir = (codigo) => {
     setProductosExpandidos((prev) => ({ ...prev, [codigo]: !prev[codigo] }));
@@ -1124,7 +1125,7 @@ export default function InventoryScreen({ navigation, route }) {
     }
   };
 
-  const totalUnits = items.reduce((sum, i) => sum + (i.cantidad_nueva || 0), 0);
+  const totalUnits = itemsFiltrados.reduce((sum, i) => sum + (i.cantidad_nueva || 0), 0);
 
   if (isLoading) {
     return (
@@ -1177,7 +1178,7 @@ export default function InventoryScreen({ navigation, route }) {
       </View>
 
       <FlatList
-        data={items}
+        data={itemsFiltrados}
         keyExtractor={(item) => item.codigobarra}
         contentContainerStyle={{ paddingBottom: 15 }}
         showsVerticalScrollIndicator={true}
@@ -1352,9 +1353,31 @@ export default function InventoryScreen({ navigation, route }) {
               </View>
             )}
 
+            {/* ✅ NUEVO: buscador de producto */}
+            <View style={styles.searchContainer}>
+              <TextInput
+                style={styles.searchInput}
+                placeholder="🔍 Buscar por código o nombre..."
+                placeholderTextColor="#999"
+                value={filtroProducto}
+                onChangeText={setFiltroProducto}
+                autoCapitalize="none"
+                autoCorrect={false}
+                clearButtonMode="while-editing"
+              />
+              {filtroProducto.length > 0 && (
+                <TouchableOpacity
+                  style={styles.searchClear}
+                  onPress={() => setFiltroProducto('')}
+                >
+                  <Text style={styles.searchClearText}>✕</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
             <View style={styles.statsRow}>
               <View style={styles.statBox}>
-                <Text style={styles.statNumber}>{items.length}</Text>
+                <Text style={styles.statNumber}>{itemsFiltrados.length}</Text>
                 <Text style={styles.statLabel}>Productos</Text>
               </View>
               <View style={styles.statBox}>
@@ -1446,8 +1469,25 @@ export default function InventoryScreen({ navigation, route }) {
         }}
         ListEmptyComponent={
           <View style={styles.emptyContainer}>
-            <Text style={styles.emptyTitle}>📭 Sin productos</Text>
-            <Text style={styles.emptyText}>Presione "Escanear" para agregar productos</Text>
+            {filtroProducto.trim().length > 0 ? (
+              <>
+                <Text style={styles.emptyTitle}>🔍 Sin resultados</Text>
+                <Text style={styles.emptyText}>
+                  No hay productos que coincidan con "{filtroProducto}".
+                </Text>
+                <TouchableOpacity
+                  style={{ marginTop: 12, paddingVertical: 8, paddingHorizontal: 16, backgroundColor: '#3498db', borderRadius: 8 }}
+                  onPress={() => setFiltroProducto('')}
+                >
+                  <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 12 }}>Limpiar filtro</Text>
+                </TouchableOpacity>
+              </>
+            ) : (
+              <>
+                <Text style={styles.emptyTitle}>📭 Sin productos</Text>
+                <Text style={styles.emptyText}>Presione "Escanear" para agregar productos</Text>
+              </>
+            )}
           </View>
         }
       />
@@ -1586,6 +1626,35 @@ const styles = StyleSheet.create({
   infoBanner: { backgroundColor: '#e8f4fd', padding: 10, marginHorizontal: 10, marginVertical: 8, borderRadius: 8, alignItems: 'center' },
   infoText: { color: '#2c3e50', fontSize: 12 },
   infoTextAdvertencia: { color: '#e74c3c', fontSize: 11, marginTop: 4 },
+
+  // ✅ NUEVO: estilos del buscador
+  searchContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    marginHorizontal: 10,
+    marginTop: 6,
+    marginBottom: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#ddd',
+    paddingHorizontal: 10,
+  },
+  searchInput: {
+    flex: 1,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: '#2c3e50',
+  },
+  searchClear: {
+    padding: 6,
+  },
+  searchClearText: {
+    fontSize: 14,
+    color: '#95a5a6',
+    fontWeight: 'bold',
+  },
+
   statsRow: { flexDirection: 'row', padding: 5, backgroundColor: '#fff', marginBottom: 5 },
   statBox: { flex: 1, alignItems: 'center' },
   statNumber: { fontSize: 14, fontWeight: 'bold', color: '#3498db' },
