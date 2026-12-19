@@ -45,21 +45,29 @@ const debePasarAConteo = ({ idAlmacen, idSucursal, conteoActual, diferencia, val
 
   const dif = Math.abs(Number(diferencia) || 0);
   const valorizado = Math.abs(Number(valorizadoTotal) || 0);
+  const esSucursalEspecial = esSucursalOrvitOrQfAlmacen(idSucursal);
 
-  // 1) PT (Producto Terminado): siempre dif >= 1
+  // 1) PT: siempre dif >= 1 (igual para todas las sucursales)
   if (esAlmacenPT(idAlmacen)) {
     return dif >= 1;
   }
 
-  // 2) MP / Envase / Económato: por valorizado según conteo
+  // 2) MP / Envase / Económato: SIEMPRE por valorizado
   if (esAlmacenMPoEnvase(idAlmacen)) {
-    if (conteoActual === 1) return valorizado >= 50;
-    if (conteoActual === 2) return valorizado >= 300;
+    if (esSucursalEspecial) {
+      // ORVIT / QF Almacén / QF Central → valorizado 50 / 300
+      if (conteoActual === 1) return valorizado >= 50;
+      if (conteoActual === 2) return valorizado >= 300;
+      return false;
+    }
+    // Resto de sucursales → valorizado 10 / 100
+    if (conteoActual === 1) return valorizado >= 10;
+    if (conteoActual === 2) return valorizado >= 100;
     return false;
   }
 
-  // 3) Sucursales especiales (ORVIT, QF Almacén, QF Central): dif >= 1 en conteos 1, 2 y 3
-  if (esSucursalOrvitOrQfAlmacen(idSucursal)) {
+  // 3) Sucursales especiales (ORVIT / QF Almacén / QF Central) para almacenes que no son PT ni MP/Envase/Económato
+  if (esSucursalEspecial) {
     return dif >= 1;
   }
 
@@ -134,7 +142,6 @@ export default function InventoryScreen({ navigation, route }) {
   const [procesandoSegundos, setProcesandoSegundos] = useState(0);
   const [procesandoProgreso, setProcesandoProgreso] = useState(null);
 
-  // ✅ NUEVO: filtro de productos
   const [filtroProducto, setFiltroProducto] = useState('');
 
   const user = route.params?.user;
@@ -396,6 +403,7 @@ export default function InventoryScreen({ navigation, route }) {
             cantidad_nueva: 0,
             cantidad_nuevaConteoActual: 0,
             diferencialPorConteo: { 1: 0, 2: 0, 3: 0 },
+            valorizadoPorConteo: { 1: 0, 2: 0, 3: 0 },
             cantExistencial: 0,
             lotes: [],
             ubicaciones: [],
@@ -412,6 +420,8 @@ export default function InventoryScreen({ navigation, route }) {
         grupo.cantidad_nueva += cantNueva;
         grupo.conteos[conteoFila] = (grupo.conteos[conteoFila] || 0) + cantNueva;
         grupo.valorizadoTotal += valorizadoLote;
+        grupo.valorizadoPorConteo[conteoFila] =
+          (grupo.valorizadoPorConteo[conteoFila] || 0) + valorizadoLote;
 
         if (cantNueva > 0) {
           grupo.cantExistencial += parseFloat(prod.cantExistencial) || 0;
@@ -474,6 +484,8 @@ export default function InventoryScreen({ navigation, route }) {
         const conteoAnterior = conteoParaFiltrar - 1;
         const diferencialAnterior =
           grupo.diferencialPorConteo?.[conteoAnterior] || 0;
+        const valorizadoDiferenciaAnterior =
+          grupo.valorizadoPorConteo?.[conteoAnterior] || 0;
 
         return {
           ...grupo,
@@ -481,6 +493,7 @@ export default function InventoryScreen({ navigation, route }) {
           totalContado,
           diferencial,
           diferencialAnterior,
+          valorizadoDiferenciaAnterior,
           cantidad_nueva:
             grupo.cantidad_nuevaConteoActual ?? grupo.cantidad_nueva ?? 0,
           ubicacion:
@@ -492,17 +505,28 @@ export default function InventoryScreen({ navigation, route }) {
         };
       });
 
-      const itemsFiltrados = conteoParaFiltrar >= 2
-        ? itemsList.filter((grupo) =>
-            debePasarAConteo({
-              idAlmacen: grupo.idtipoalmacen,
-              idSucursal: grupo.idsucursal,
-              conteoActual: conteoParaFiltrar - 1,
-              diferencia: grupo.diferencialAnterior,
-              valorizadoTotal: grupo.valorizadoTotal,
-            })
-          )
-        : itemsList;
+   const itemsFiltrados = conteoParaFiltrar >= 2
+  ? itemsList.filter((grupo) => {
+      // ✅ SOLO PARA PT: si el producto tiene registro en el conteo actual
+      // (aunque la cantidad sea 0), mostrarlo siempre
+      if (esAlmacenPT(grupo.idtipoalmacen)) {
+        const tieneRegistroEnConteoActual = (grupo.lotes || []).some(
+          (lote) => Number(lote.conteo) === Number(conteoParaFiltrar)
+        );
+        if (tieneRegistroEnConteoActual) return true;
+      }
+
+      // Para PT sin registro en conteo actual y para los demás almacenes: lógica normal
+      return debePasarAConteo({
+        idAlmacen: grupo.idtipoalmacen,
+        idSucursal: grupo.idsucursal,
+        conteoActual: conteoParaFiltrar - 1,
+        diferencia: grupo.diferencialAnterior,
+        valorizadoTotal: grupo.valorizadoTotal,
+      });
+    })
+  : itemsList;
+
 
       console.log('🔎 DIAGNOSTICO FILTRO →', {
         conteoActual,
@@ -517,6 +541,7 @@ export default function InventoryScreen({ navigation, route }) {
           diferencial: itemsList[0].diferencial,
           diferencialAnterior: itemsList[0].diferencialAnterior,
           valorizadoTotal: itemsList[0].valorizadoTotal,
+          valorizadoDiferenciaAnterior: itemsList[0].valorizadoDiferenciaAnterior,
           cantidad_nueva: itemsList[0].cantidad_nueva,
         } : null,
       });
@@ -537,7 +562,6 @@ export default function InventoryScreen({ navigation, route }) {
     }
   }, [route.params]);
 
-  // ✅ NUEVO: filtro por código o nombre
   const itemsFiltrados = (() => {
     const q = String(filtroProducto || '').trim().toUpperCase();
     if (!q) return items;
@@ -1337,7 +1361,6 @@ export default function InventoryScreen({ navigation, route }) {
               </View>
             )}
 
-            {/* ✅ NUEVO: buscador de producto */}
             <View style={styles.searchContainer}>
               <TextInput
                 style={styles.searchInput}
@@ -1611,7 +1634,6 @@ const styles = StyleSheet.create({
   infoText: { color: '#2c3e50', fontSize: 12 },
   infoTextAdvertencia: { color: '#e74c3c', fontSize: 11, marginTop: 4 },
 
-  // ✅ NUEVO: estilos del buscador
   searchContainer: {
     flexDirection: 'row',
     alignItems: 'center',
