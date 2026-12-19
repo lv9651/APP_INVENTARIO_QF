@@ -26,6 +26,7 @@ const ID_ALMACEN_ECONOMATO = '168';
 const SUCURSALES_EXCLUIDAS_REAPERTURA = ['66'];
 const SUCURSAL_ORVIT = '67';
 const SUCURSAL_QF_ALMACEN = '22';
+const SUCURSAL_QF_CENTRAL = '18'; // ⚠️ AJUSTA este ID si QF Central no es 18
 
 const esAlmacenPT = (idAlm) => String(idAlm) === String(ID_ALMACEN_PRODUCTO_TERMINADO);
 
@@ -35,7 +36,9 @@ const esAlmacenMPoEnvase = (idAlm) =>
   String(idAlm) === ID_ALMACEN_ECONOMATO;
 
 const esSucursalOrvitOrQfAlmacen = (idSuc) =>
-  String(idSuc) === SUCURSAL_ORVIT || String(idSuc) === SUCURSAL_QF_ALMACEN;
+  String(idSuc) === SUCURSAL_ORVIT ||
+  String(idSuc) === SUCURSAL_QF_ALMACEN ||
+  String(idSuc) === SUCURSAL_QF_CENTRAL;
 
 const debePasarAConteo = ({ idAlmacen, idSucursal, conteoActual, diferencia, valorizadoTotal }) => {
   if (SUCURSALES_EXCLUIDAS_REAPERTURA.includes(String(idSucursal))) return false;
@@ -43,20 +46,24 @@ const debePasarAConteo = ({ idAlmacen, idSucursal, conteoActual, diferencia, val
   const dif = Math.abs(Number(diferencia) || 0);
   const valorizado = Math.abs(Number(valorizadoTotal) || 0);
 
+  // 1) PT (Producto Terminado): siempre dif >= 1
   if (esAlmacenPT(idAlmacen)) {
     return dif >= 1;
   }
 
+  // 2) MP / Envase / Económato: por valorizado según conteo
   if (esAlmacenMPoEnvase(idAlmacen)) {
     if (conteoActual === 1) return valorizado >= 50;
     if (conteoActual === 2) return valorizado >= 300;
     return false;
   }
 
+  // 3) Sucursales especiales (ORVIT, QF Almacén, QF Central): dif >= 1 en conteos 1, 2 y 3
   if (esSucursalOrvitOrQfAlmacen(idSucursal)) {
     return dif >= 1;
   }
 
+  // 4) Resto: genérico
   if (conteoActual === 1) return dif >= 1;
   if (conteoActual === 2) return dif >= 1;
   return false;
@@ -238,24 +245,13 @@ export default function InventoryScreen({ navigation, route }) {
         const data = await listarAlmacenes();
         const lista = data || [];
 
-        if (String(idSucursalInventario) === ID_SUCURSAL_CENTRAL) {
-          const labCentral = lista.find((a) => String(a.idAlmacen) === ID_ALMACEN_LAB_CENTRAL);
-          if (labCentral) {
-            setAlmacenes([labCentral]);
-            setAlmacenesSeleccionados([labCentral]);
-          } else {
-            setAlmacenes([]);
-            setAlmacenesSeleccionados([]);
-            Alert.alert('⚠️ Almacén LAB CENTRAL no disponible', 'La sucursal Central requiere el almacén LAB CENTRAL (ID 100).');
-          }
-        } else {
-          const listaSinLabCentral = lista.filter((a) => String(a.idAlmacen) !== ID_ALMACEN_LAB_CENTRAL);
-          setAlmacenes(listaSinLabCentral);
-          const primerHabilitado = listaSinLabCentral.find((a) => estaHabilitado(a));
-          if (primerHabilitado) setAlmacenesSeleccionados([primerHabilitado]);
-          else if (listaSinLabCentral.length > 0) setAlmacenesSeleccionados([listaSinLabCentral[0]]);
-          else setAlmacenesSeleccionados([]);
-        }
+        // ✅ Todas las sucursales (incluida Central 18) pueden elegir cualquier almacén
+        const listaSinLabCentral = lista.filter((a) => String(a.idAlmacen) !== ID_ALMACEN_LAB_CENTRAL);
+        setAlmacenes(listaSinLabCentral);
+        const primerHabilitado = listaSinLabCentral.find((a) => estaHabilitado(a));
+        if (primerHabilitado) setAlmacenesSeleccionados([primerHabilitado]);
+        else if (listaSinLabCentral.length > 0) setAlmacenesSeleccionados([listaSinLabCentral[0]]);
+        else setAlmacenesSeleccionados([]);
       } catch (e) {
         console.error('Error cargando almacenes:', e);
       } finally {
@@ -622,18 +618,6 @@ export default function InventoryScreen({ navigation, route }) {
     }
 
     for (const alm of almacenesSeleccionados) {
-      if (
-        String(idSucursalInventario) === ID_SUCURSAL_CENTRAL &&
-        String(alm.idAlmacen) !== ID_ALMACEN_LAB_CENTRAL
-      ) {
-        return Alert.alert('❌ Error', 'La sucursal Central solo permite el almacén LAB CENTRAL (ID 100).');
-      }
-      if (
-        String(idSucursalInventario) !== ID_SUCURSAL_CENTRAL &&
-        String(alm.idAlmacen) === ID_ALMACEN_LAB_CENTRAL
-      ) {
-        return Alert.alert('❌ Error', 'El almacén LAB CENTRAL solo está disponible para la sucursal Central.');
-      }
       if (!estaHabilitado(alm)) {
         return Alert.alert('🔒 Almacén bloqueado', `El almacén "${alm.descripcion}" está deshabilitado.`);
       }
@@ -1265,9 +1249,9 @@ export default function InventoryScreen({ navigation, route }) {
                     <View style={styles.tipoSelector}>
                       <Text style={styles.tipoLabel}>Tipo de almacén:</Text>
                       <TouchableOpacity
-                        style={[styles.almacenSelector, (inventarioEstado === 'INICIADO' || esSucursalCentral) && styles.tipoButtonDisabled]}
+                        style={[styles.almacenSelector, inventarioEstado === 'INICIADO' && styles.tipoButtonDisabled]}
                         onPress={() => setModalAlmacenVisible(true)}
-                        disabled={inventarioEstado === 'INICIADO' || cargandoAlmacenes || almacenes.length === 0 || esSucursalCentral}
+                        disabled={inventarioEstado === 'INICIADO' || cargandoAlmacenes || almacenes.length === 0}
                       >
                         <Text style={styles.almacenSelectorText} numberOfLines={1}>
                           {cargandoAlmacenes
@@ -1278,7 +1262,7 @@ export default function InventoryScreen({ navigation, route }) {
                             ? `${estaHabilitado(almacenesSeleccionados[0]) ? '🏬' : '🔒'} ${almacenesSeleccionados[0].descripcion}`
                             : `🏬 ${almacenesSeleccionados.length} almacenes seleccionados`}
                         </Text>
-                        {!esSucursalCentral && <Text style={styles.almacenSelectorIcon}>▼</Text>}
+                        <Text style={styles.almacenSelectorIcon}>▼</Text>
                       </TouchableOpacity>
 
                       {almacenesSeleccionados.length > 1 && (
