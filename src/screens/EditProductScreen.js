@@ -541,7 +541,13 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         })),
       });
 
-      // ✅ FILTRO: por apertura + almacén
+      // ✅ Lista de almacenes del inventario (soporta "101,102,168")
+      const almacenesInventarioList = String(almacenInventario || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      // ✅ FILTRO: por apertura + almacén (lista)
       const registrosProducto = candidatosPorCodigo.filter((r) => {
         const aperturaReg = String(pick(r, ...APERTURA_KEYS) ?? '').trim();
         if (aperturaActiva && aperturaReg && aperturaReg !== aperturaActiva) return false;
@@ -549,7 +555,9 @@ export default function EditProductScreen({ route, navigation: navigationProp })
         const idAlm = String(
           pick(r, 'idtipoalmacen', 'idTipoAlmacen', 'idalmacen') || ''
         ).trim();
-        if (almacenInventario && idAlm && idAlm !== almacenInventario) return false;
+        if (almacenesInventarioList.length > 0 && idAlm && !almacenesInventarioList.includes(idAlm)) {
+          return false;
+        }
 
         return true;
       });
@@ -618,7 +626,10 @@ export default function EditProductScreen({ route, navigation: navigationProp })
             'idsucursal',
             'id_sucursal_origen',
             'idsucursal_logueado'
-          ) || ''
+          ) ||
+          user?.sucursalId ||
+          inventarioActivo?.idsucursal_inventario ||
+          ''
         ).trim();
 
         const idAlmacenReg = String(
