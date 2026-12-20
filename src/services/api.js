@@ -3,11 +3,11 @@ import * as FileSystem from 'expo-file-system';
 import { consolidarLotesDrogueria } from '../utils/drogueriaLotes';
 
 
-const API_BASE_URL = 'http://192.168.100.113:5236'; // PRUEBAS
+const API_BASE_URL = 'http://apiqfventas.qf.com.pe'; // PRUEBAS
 
 
 
-//const API_BASE_URL = 'http://192.168.101.16:5236'; // PRODUCCION
+//const API_BASE_URL = 'http://apiqfventas.qf.com.pe'; // PRODUCCION
 
 
 
@@ -215,13 +215,19 @@ export const actualizarTomaInventario = async (codigoBarra, cantNueva,ubicacion)
   }
 };
 
-
-export const getTomaInventario = async (idEmpleado = null) => {
+export const getTomaInventario = async (
+  idEmpleado = null,
+  idaperturainventario = null,
+  idtipoalmacen = null
+) => {
   try {
     let url = `${API_BASE_URL}/api/Etiqueta/obtener-inventario-usuario`;
-    if (idEmpleado !== null) {
-      url += `?idEmpleado=${idEmpleado}`;
-    }
+    const params = [];
+    if (idEmpleado !== null) params.push(`idEmpleado=${idEmpleado}`);
+    if (idaperturainventario !== null) params.push(`idaperturainventario=${idaperturainventario}`);
+    if (idtipoalmacen !== null) params.push(`idtipoalmacen=${encodeURIComponent(idtipoalmacen)}`);
+    if (params.length > 0) url += `?${params.join('&')}`;
+
     const response = await fetch(url);
     const result = await response.json();
     return result.data || [];

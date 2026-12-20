@@ -313,19 +313,14 @@ export default function InventoryScreen({ navigation, route }) {
       const idaperturainventario =
         inventarioActivo?.idaperturainventario || inventarioActivo?.id || null;
 
-      if (viewMode === 'mis') {
-        productos = await getTomaInventario(user?.id);
-      } else if (esAdmin) {
-        const todos = await getTomaInventario();
-        if (idaperturainventario) {
-          const filtrados = todos.filter(
-            (prod) => String(prod.idaperturainventario) === String(idaperturainventario)
-          );
-          productos = filtrados.length === 0 ? todos : filtrados;
-        } else {
-          productos = todos;
-        }
-      }
+        const idtipoalmacen =
+  inventarioActivo?.idtipoalmacen || null;
+
+  if (viewMode === 'mis') {
+  productos = await getTomaInventario(user?.id, idaperturainventario, idtipoalmacen);
+} else if (esAdmin) {
+  productos = await getTomaInventario(null, idaperturainventario, idtipoalmacen);
+}
 
       if (!productos || productos.length === 0) {
         setItems([]);
@@ -505,28 +500,24 @@ export default function InventoryScreen({ navigation, route }) {
         };
       });
 
-   const itemsFiltrados = conteoParaFiltrar >= 2
-  ? itemsList.filter((grupo) => {
-      // ✅ SOLO PARA PT: si el producto tiene registro en el conteo actual
-      // (aunque la cantidad sea 0), mostrarlo siempre
-      if (esAlmacenPT(grupo.idtipoalmacen)) {
-        const tieneRegistroEnConteoActual = (grupo.lotes || []).some(
-          (lote) => Number(lote.conteo) === Number(conteoParaFiltrar)
-        );
-        if (tieneRegistroEnConteoActual) return true;
-      }
+      // ✅ Filtro corregido: si ya tiene registro en el conteo actual, incluirlo siempre.
+      //    Si no, aplicar la regla del conteo anterior con su valorizado.
+      const itemsFiltrados = conteoParaFiltrar >= 2
+        ? itemsList.filter((grupo) => {
+            const tieneRegistroEnConteoActual = (grupo.lotes || []).some(
+              (lote) => Number(lote.conteo) === Number(conteoParaFiltrar)
+            );
+            if (tieneRegistroEnConteoActual) return true;
 
-      // Para PT sin registro en conteo actual y para los demás almacenes: lógica normal
-      return debePasarAConteo({
-        idAlmacen: grupo.idtipoalmacen,
-        idSucursal: grupo.idsucursal,
-        conteoActual: conteoParaFiltrar - 1,
-        diferencia: grupo.diferencialAnterior,
-        valorizadoTotal: grupo.valorizadoTotal,
-      });
-    })
-  : itemsList;
-
+            return debePasarAConteo({
+              idAlmacen: grupo.idtipoalmacen,
+              idSucursal: grupo.idsucursal,
+              conteoActual: conteoParaFiltrar - 1,
+              diferencia: grupo.diferencialAnterior,
+              valorizadoTotal: grupo.valorizadoDiferenciaAnterior,
+            });
+          })
+        : itemsList;
 
       console.log('🔎 DIAGNOSTICO FILTRO →', {
         conteoActual,
@@ -946,7 +937,7 @@ export default function InventoryScreen({ navigation, route }) {
     setProcesandoTexto('Generando Excel...');
     setProcesandoProgreso(null);
     try {
-      const todosRaw = await getTomaInventario(null);
+      const todosRaw = await getTomaInventario(null, idaperturainventario);
       const idaperturainventario =
         inventarioActivo?.idaperturainventario || inventarioActivo?.id || null;
 

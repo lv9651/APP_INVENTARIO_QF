@@ -495,7 +495,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
     setLoadingLotes(true);
 
     try {
-      const todosLosRegistros = await getTomaInventario(null);
+      const todosLosRegistros = await getTomaInventario(null, idaperturainventario);
 
       const aperturaActiva = String(idaperturainventario ?? '').trim();
 
@@ -901,7 +901,7 @@ export default function EditProductScreen({ route, navigation: navigationProp })
 
         let yaExiste = false;
         try {
-          const todosLosRegistros = await getTomaInventario(null);
+          const todosLosRegistros = await getTomaInventario(null, idaperturainventario);
 
           const aperturaActiva = String(idaperturainventario ?? '').trim();
           let almacenInv = String(
