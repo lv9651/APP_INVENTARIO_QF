@@ -82,7 +82,9 @@ export default function ScannerScreen({
 
       try {
         const idSucursal = user?.sucursalId || user?.idsucursal || null;
-        const validacion = await validarPuedeEscanear(idSucursal);
+        // 👇 NUEVO: pasar idtipoalmacen del inventario activo
+        const idTipoAlmacen = inventarioActivoParam?.idtipoalmacen || null;
+        const validacion = await validarPuedeEscanear(idSucursal, idTipoAlmacen);
         if (!validacion.permitido) {
           setInventarioActivo(false);
           Alert.alert('⛔ Inventario no disponible', validacion.mensaje, [
@@ -249,26 +251,26 @@ export default function ScannerScreen({
             return;
           }
 
-          // 👇 SOLO validar idalmacen para NO-PT
-          //    Para PT, lotespt ya filtró por almacén (131)
-          if (!esPT) {
-            const idAlmacenProducto = String(
-              lotesFiltrados[0]?.idalmacen ?? lotesFiltrados[0]?.idAlmacen ?? ''
-            ).trim();
+          // 👇 VALIDAR idalmacen para PT y NO-PT
+          const idAlmacenProducto = String(
+            lotesFiltrados[0]?.idalmacen ??
+              lotesFiltrados[0]?.idAlmacen ??
+              lotesFiltrados[0]?.idtipoalmacen ??
+              ''
+          ).trim();
 
-            console.log('🔍 [Scanner] idAlmacenProducto:', idAlmacenProducto);
+          console.log('🔍 [Scanner] idAlmacenProducto:', idAlmacenProducto);
 
-            if (idAlmacenProducto && !almacenesDelInventario.includes(idAlmacenProducto)) {
-              Alert.alert(
-                '⛔ Producto de otro almacén',
-                `El producto ${barcode} pertenece al almacén ${idAlmacenProducto}, pero el inventario activo solo permite: ${almacenesDelInventario.join(
-                  ', '
-                )}.`
-              );
-              setScanned(false);
-              setLoading(false);
-              return;
-            }
+          if (idAlmacenProducto && !almacenesDelInventario.includes(idAlmacenProducto)) {
+            Alert.alert(
+              '⛔ Producto de otro almacén',
+              `El producto ${barcode} pertenece al almacén ${idAlmacenProducto}, pero el inventario activo solo permite: ${almacenesDelInventario.join(
+                ', '
+              )}.`
+            );
+            setScanned(false);
+            setLoading(false);
+            return;
           }
         } catch (e) {
           console.warn('⚠️ No se pudo validar el almacén del producto:', e);

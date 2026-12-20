@@ -470,9 +470,10 @@ export const getProductosReconteo = async (
   }
 };
 // Validar si se puede escanear (antes de cada escaneo)
-export const validarPuedeEscanear = async (idsucursal) => {
+export const validarPuedeEscanear = async (idsucursal, idtipoalmacen = null) => {
   try {
-    const url = `${API_BASE_URL}/api/Etiqueta/validar-escaneo-inventario/${idsucursal}`;
+    const qs = idtipoalmacen ? `?idtipoalmacen=${encodeURIComponent(idtipoalmacen)}` : '';
+    const url = `${API_BASE_URL}/api/Etiqueta/validar-escaneo-inventario/${idsucursal}${qs}`;
     console.log('🔍 [validarPuedeEscanear] Consultando:', url);
     const response = await fetch(url);
     const result = await response.json();
@@ -483,7 +484,6 @@ export const validarPuedeEscanear = async (idsucursal) => {
     return { permitido: false, mensaje: 'Error al validar estado del inventario' };
   }
 };
-
 
 
 
