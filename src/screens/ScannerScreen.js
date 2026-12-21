@@ -11,7 +11,6 @@ import {
 
 const SUCURSAL_QF_ALMACEN = 22;
 const SUCURSAL_ALMACEN_ORVIT = 67;
-const SUCURSAL_QF_CENTRAL = 18;
 const ALMACEN_PRODUCTO_TERMINADO = 131;
 
 export default function ScannerScreen({
@@ -34,22 +33,11 @@ export default function ScannerScreen({
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const calcularSucursalDestino = (user, productOrigenId, productOrigenNombre) => {
+  // ✅ SIN redirección: siempre usa la sucursal del usuario logueado
+  const calcularSucursalDestino = (user) => {
     const userBranchId = user?.sucursalId;
     const userBranchName = user?.sucursalNombre || '';
-
-    if (userBranchId === SUCURSAL_QF_ALMACEN || userBranchId === SUCURSAL_ALMACEN_ORVIT) {
-      if (
-        productOrigenId === SUCURSAL_QF_CENTRAL ||
-        (productOrigenNombre && productOrigenNombre.toLowerCase().includes('qf central'))
-      ) {
-        return { idsucursal_destino: SUCURSAL_ALMACEN_ORVIT, sucursal_destino: 'ALMACEN ORVIT' };
-      } else {
-        return { idsucursal_destino: productOrigenId, sucursal_destino: productOrigenNombre };
-      }
-    } else {
-      return { idsucursal_destino: userBranchId, sucursal_destino: userBranchName };
-    }
+    return { idsucursal_destino: userBranchId, sucursal_destino: userBranchName };
   };
 
   useEffect(() => {
@@ -82,7 +70,6 @@ export default function ScannerScreen({
 
       try {
         const idSucursal = user?.sucursalId || user?.idsucursal || null;
-        // 👇 NUEVO: pasar idtipoalmacen del inventario activo
         const idTipoAlmacen = inventarioActivoParam?.idtipoalmacen || null;
         const validacion = await validarPuedeEscanear(idSucursal, idTipoAlmacen);
         if (!validacion.permitido) {
@@ -175,7 +162,7 @@ export default function ScannerScreen({
         productFromCatalog = res;
       }
 
-      // 👇 NUEVO: si es PT y no se encontró el producto por código de barras,
+      // 👇 Si es PT y no se encontró el producto por código de barras,
       //    navegamos igual a EditProduct con productoData vacío para que el usuario
       //    pueda ingresar el ID de producto.
       if (
@@ -201,7 +188,6 @@ export default function ScannerScreen({
           conteoActual: conteoParaEditar,
           productoData: {
             codigobarra: barcode,
-            // sin descripcion ni idProducto → EditProduct muestra el card para ingresar ID
           },
         });
         return;
@@ -251,7 +237,6 @@ export default function ScannerScreen({
             return;
           }
 
-          // 👇 VALIDAR idalmacen para PT y NO-PT
           const idAlmacenProducto = String(
             lotesFiltrados[0]?.idalmacen ??
               lotesFiltrados[0]?.idAlmacen ??
@@ -277,9 +262,8 @@ export default function ScannerScreen({
         }
       }
 
-      const productOrigenId = productFromCatalog.idsucursal || null;
-      const productOrigenNombre = productFromCatalog.nombresucursal || '';
-      const destino = calcularSucursalDestino(user, productOrigenId, productOrigenNombre);
+      // ✅ SIN redirección: siempre la sucursal del usuario
+      const destino = calcularSucursalDestino(user);
 
       onClose();
 

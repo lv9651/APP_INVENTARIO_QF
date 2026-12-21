@@ -501,24 +501,26 @@ export default function InventoryScreen({ navigation, route }) {
       });
 
       // ✅ Filtro corregido: si ya tiene registro en el conteo actual, incluirlo siempre.
-      //    Si no, aplicar la regla del conteo anterior con su valorizado.
-      const itemsFiltrados = conteoParaFiltrar >= 2
-        ? itemsList.filter((grupo) => {
-            const tieneRegistroEnConteoActual = (grupo.lotes || []).some(
-              (lote) => Number(lote.conteo) === Number(conteoParaFiltrar)
-            );
-            if (tieneRegistroEnConteoActual) return true;
+const itemsFiltrados = conteoParaFiltrar >= 2
+  ? itemsList.filter((grupo) => {
+      const tieneRegistroEnConteoActual =
+        (grupo.lotes || []).some(
+          (lote) => Number(lote.conteo) === Number(conteoParaFiltrar)
+        ) ||
+        (grupo.conteos?.[conteoParaFiltrar] || 0) > 0 ||
+        (grupo.cantidad_nuevaConteoActual || 0) > 0;
 
-            return debePasarAConteo({
-              idAlmacen: grupo.idtipoalmacen,
-              idSucursal: grupo.idsucursal,
-              conteoActual: conteoParaFiltrar - 1,
-              diferencia: grupo.diferencialAnterior,
-              valorizadoTotal: grupo.valorizadoDiferenciaAnterior,
-            });
-          })
-        : itemsList;
+      if (tieneRegistroEnConteoActual) return true;
 
+      return debePasarAConteo({
+        idAlmacen: grupo.idtipoalmacen,
+        idSucursal: grupo.idsucursal,
+        conteoActual: conteoParaFiltrar - 1,
+        diferencia: grupo.diferencialAnterior,
+        valorizadoTotal: grupo.valorizadoDiferenciaAnterior,
+      });
+    })
+  : itemsList;
       console.log('🔎 DIAGNOSTICO FILTRO →', {
         conteoActual,
         conteoParaFiltrar,
